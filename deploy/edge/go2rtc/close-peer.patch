@@ -1,0 +1,25 @@
+diff --git a/internal/webrtc/webrtc.go b/internal/webrtc/webrtc.go
+--- a/internal/webrtc/webrtc.go
++++ b/internal/webrtc/webrtc.go
+@@ -98,6 +98,8 @@ func Init() {
+ 		}
+ 	}
+ 
++	app.Info["webrtsp_peer_cleanup"] = true
++
+ 	// async WebRTC server (two API versions)
+ 	ws.HandleFunc("webrtc", asyncHandler)
+ 	ws.HandleFunc("webrtc/offer", asyncHandler)
+@@ -223,6 +225,12 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
+ 	case core.ModePassiveProducer:
+ 		stream.AddProducer(conn)
+ 	}
+ 
++	// Close the peer when its signaling transport closes, including
++	// disconnects before the answer is sent.
++	tr.OnClose(func() {
++		go func() { _ = conn.Close() }()
++	})
++
+ 	// 3. Exchange SDP without waiting all candidates
+ 	answer, err := conn.GetAnswer()

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直播 · iframe</title>
+<link rel="stylesheet" href="/style.css">
+<main>
+  <iframe title="直播" allow="autoplay; fullscreen" referrerpolicy="no-referrer"></iframe>
+  <nav><select aria-label="视频源"></select><button disabled>播放</button><output></output></nav>
+</main>
+<script type="module">
+  import { setup } from '/session.js'
+  const frame = document.querySelector('iframe')
+  setup('/iframe', ({ url }) => {
+    frame.src = url
+    return () => frame.removeAttribute('src')
+  })
+</script>
+</html>

@@ -1,0 +1,72 @@
+diff --git a/internal/streams/api.go b/internal/streams/api.go
+index d6142eb..e562562 100644
+--- a/internal/streams/api.go
++++ b/internal/streams/api.go
+@@ -18,7 +18,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 	// without source - return all streams list
+ 	if src == "" && r.Method != "POST" {
+-		api.ResponseJSON(w, streams)
++		api.ResponseJSON(w, getStreams())
+ 		return
+ 	}
+ 
+@@ -43,7 +43,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 			stream.RemoveConsumer(cons)
+ 		} else {
+-			api.ResponsePrettyJSON(w, streams[src])
++			api.ResponsePrettyJSON(w, stream)
+ 		}
+ 
+ 	case "PUT":
+@@ -98,7 +98,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 
+ 	case "DELETE":
+-		delete(streams, src)
++		Delete(src)
+ 
+ 		if err := app.PatchConfig([]string{"streams", src}, nil); err != nil {
+ 			http.Error(w, err.Error(), http.StatusBadRequest)
+@@ -113,12 +113,12 @@ func apiStreamsDOT(w http.ResponseWriter, r *http.Request) {
+ 	dot = append(dot, "digraph {\n"...)
+ 	if query.Has("src") {
+ 		for _, name := range query["src"] {
+-			if stream := streams[name]; stream != nil {
++			if stream := Get(name); stream != nil {
+ 				dot = AppendDOT(dot, stream)
+ 			}
+ 		}
+ 	} else {
+-		for _, stream := range streams {
++		for _, stream := range getStreams() {
+ 			dot = AppendDOT(dot, stream)
+ 		}
+ 	}
+diff --git a/internal/streams/streams.go b/internal/streams/streams.go
+index f3b8df0..1838848 100644
+--- a/internal/streams/streams.go
++++ b/internal/streams/streams.go
+@@ -2,6 +2,7 @@ package streams
+ 
+ import (
+ 	"errors"
++	"maps"
+ 	"net/url"
+ 	"sync"
+ 	"time"
+@@ -155,6 +156,13 @@ func Delete(name string) {
+ 	delete(streams, name)
+ }
+ 
++// getStreams releases the registry lock before callers serialize streams.
++func getStreams() map[string]*Stream {
++	streamsMu.Lock()
++	defer streamsMu.Unlock()
++	return maps.Clone(streams)
++}
++
+ func GetAllNames() []string {
+ 	streamsMu.Lock()
+ 	names := make([]string, 0, len(streams))

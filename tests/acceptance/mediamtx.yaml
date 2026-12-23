@@ -1,0 +1,20 @@
+logLevel: info
+api: true
+rtspTransports: [udp, tcp]
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+authInternalUsers:
+  - user: any
+    permissions:
+      - action: api
+      - action: publish
+  - user: fixture
+    pass: fixture-password
+    permissions:
+      - action: read
+paths:
+  av:
+  g711:

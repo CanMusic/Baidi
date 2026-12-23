@@ -1,0 +1,14 @@
+api:
+  listen: "127.0.0.1:1984"
+  allow_paths: [/api, /api/streams, /api/preload, /api/ws]
+rtsp:
+  listen: "127.0.0.1:8554"
+webrtc:
+  listen: ":8555"
+  candidates:
+    - "${WEBRTC_CANDIDATE}"
+  ice_servers: []
+  filters:
+    loopback: true
+log:
+  level: disabled

@@ -1,0 +1,61 @@
+x-camera: &camera
+  image: webrtsp-edge:local
+  pull_policy: never
+  depends_on: [mediamtx]
+  restart: unless-stopped
+  entrypoint: [ffmpeg, -nostdin, -hide_banner, -loglevel, warning]
+  healthcheck:
+    disable: true
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1.21.3
+    environment:
+      MTX_AUTHINTERNALUSERS_1_PASS: ${LAB_MTX_PASSWORD:?请用 python3 lab.py up 启动}
+    volumes:
+      - ./mediamtx.yaml:/mediamtx.yml:ro
+    ports:
+      - "127.0.0.1:${LAB_MTX_PORT:-18083}:9997"
+  cam001:
+    <<: *camera
+    command: >-
+      -re -f lavfi -i testsrc2=size=1280x720:rate=25
+      -re -f lavfi -i sine=frequency=700:sample_rate=48000
+      -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 50
+      -b:v 2M -minrate 2M -maxrate 2M -bufsize 4M -x264-params nal-hrd=cbr
+      -c:a aac -b:a 96k -rtsp_transport tcp -f rtsp rtsp://mediamtx:8554/CAM001
+  cam002:
+    <<: *camera
+    command: >-
+      -re -f lavfi -i testsrc2=size=1920x1080:rate=25
+      -re -f lavfi -i sine=frequency=1000:sample_rate=8000
+      -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 50
+      -b:v 4M -minrate 4M -maxrate 4M -bufsize 8M -x264-params nal-hrd=cbr
+      -c:a pcm_mulaw -rtsp_transport tcp -f rtsp rtsp://mediamtx:8554/CAM002
+  cloud:
+    image: webrtsp-cloud:local
+    pull_policy: never
+    init: true
+    environment:
+      AUTH_ENCRYPTION_KEY: ${LAB_CLOUD_KEY:?请用 python3 lab.py up 启动}
+    ports:
+      - "127.0.0.1:${LAB_CLOUD_PORT:-18082}:8080"
+    volumes:
+      - cloud-db:/data
+  edge:
+    image: webrtsp-edge:local
+    pull_policy: never
+    init: true
+    stop_grace_period: 35s
+    environment:
+      AUTH_ENCRYPTION_KEY: ${LAB_EDGE_KEY:?请用 python3 lab.py up 启动}
+    ports:
+      - "127.0.0.1:${LAB_EDGE_PORT:-18081}:8080"
+    volumes:
+      - edge-db:/data
+      - edge-recordings:/recordings
+
+volumes:
+  cloud-db:
+  edge-db:
+  edge-recordings:

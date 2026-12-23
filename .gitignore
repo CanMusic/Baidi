@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.env
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.tsbuildinfo
+__pycache__/
+.DS_Store
+deploy/certs/
+
+deploy/edge/certs/

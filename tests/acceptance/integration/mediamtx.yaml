@@ -1,0 +1,18 @@
+api: true
+rtspTransports: [tcp]
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+authInternalUsers:
+  - user: any
+    permissions:
+      - action: publish
+      - action: read
+  - user: observer
+    permissions:
+      - action: api
+paths:
+  CAM001:
+  CAM002:

@@ -1,0 +1,311 @@
+openapi: 3.0.3
+info:
+  title: WebRTSP Cloud 直播接口
+  version: 1.0.0
+  description: 后端持有应用密钥和应用令牌。浏览器使用单次观看的播放凭据。
+servers:
+  - url: http://127.0.0.1:18082
+    description: 本机联调
+  - url: https://changfeng.space365.cc/webrtsp
+    description: Changfeng 公网入口
+security:
+  - ApplicationToken: []
+paths:
+  /api/live/token:
+    post:
+      operationId: issueToken
+      summary: 获取应用令牌
+      security:
+        - ClientCredentials: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type:
+                  type: string
+                  enum: [client_credentials]
+      responses:
+        '200':
+          description: 应用令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in]
+                properties:
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                    enum: [Bearer]
+                  expires_in:
+                    type: integer
+                    description: 有效期，单位为秒
+                    example: 300
+        '400':
+          description: 授权方式无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantError'
+              example: {error: unsupported_grant_type}
+        '401':
+          description: 应用凭据无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantError'
+              example: {error: invalid_client}
+        '429':
+          $ref: '#/components/responses/Capacity'
+  /api/live/sources:
+    get:
+      operationId: listSources
+      summary: 查询已发布的视频源
+      responses:
+        '200':
+          description: 完整清单，包含离线源
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, available]
+                      properties:
+                        id:
+                          $ref: '#/components/schemas/SourceId'
+                        name:
+                          type: string
+                          example: CAM001
+                        available:
+                          type: boolean
+                          description: 当前是否允许申请播放
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/live/sessions:
+    post:
+      operationId: createSession
+      summary: 创建单播放器会话
+      description: 首次授权清单请求触发推流。iframe 和自有播放器选用一种。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceId]
+              properties:
+                sourceId:
+                  $ref: '#/components/schemas/SourceId'
+      responses:
+        '201':
+          description: 播放会话
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, url, hlsUrl, playbackToken, expiresAt]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  url:
+                    type: string
+                    format: uri
+                    description: iframe 播放页地址，含敏感凭据
+                  hlsUrl:
+                    type: string
+                    format: uri
+                    description: 播放清单地址
+                  playbackToken:
+                    type: string
+                    description: 仅供当前会话的媒体请求使用
+                  expiresAt:
+                    $ref: '#/components/schemas/ExpiresAt'
+        '400':
+          description: 视频源标识无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '429':
+          $ref: '#/components/responses/Capacity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/live/sessions/{id}/keepalive:
+    post:
+      operationId: renewSession
+      summary: 同一应用每 30 秒续期一次
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 已续期，有效期 90 秒
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expiresAt]
+                properties:
+                  expiresAt:
+                    $ref: '#/components/schemas/ExpiresAt'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+  /api/live/sessions/{id}:
+    delete:
+      operationId: closeSession
+      summary: 结束播放会话
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '204':
+          description: 已结束
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+  /api/live/hls/{id}/{file}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - name: file
+        in: path
+        required: true
+        description: index.m3u8 或清单引用的完整文件名
+        schema:
+          type: string
+          example: index.m3u8
+    options:
+      operationId: preflightMedia
+      summary: HLS 跨域预检
+      security: []
+      responses:
+        '204':
+          description: 允许 GET 以及 Authorization 和 X-Player-Id 请求头
+    get:
+      operationId: getMedia
+      summary: 请求播放清单、初始化段或分片
+      security:
+        - PlaybackToken: []
+      parameters:
+        - name: X-Player-Id
+          in: header
+          required: true
+          description: 播放器独立生成 32 个随机字节，以无填充 Base64URL 编码。重试时沿用。
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
+      responses:
+        '200':
+          description: 播放内容
+          content:
+            application/vnd.apple.mpegurl:
+              schema: {type: string}
+            video/mp4:
+              schema: {type: string, format: binary}
+            video/iso.segment:
+              schema: {type: string, format: binary}
+        '403':
+          description: 播放凭据无效、已过期或播放器身份不符
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    ClientCredentials:
+      type: http
+      scheme: basic
+      description: 使用 client_id 和 client_secret
+    ApplicationToken:
+      type: http
+      scheme: bearer
+      description: 后端使用 access_token
+    PlaybackToken:
+      type: http
+      scheme: bearer
+      description: 播放器使用 playbackToken
+  parameters:
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: 播放会话 ID
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    SourceId:
+      type: string
+      example: cascade:786e73b2-26dd-469d-83d1-c8186b37d1d3:CAM001
+    ExpiresAt:
+      type: integer
+      format: int64
+      description: 会话到期时间，Unix 毫秒
+      example: 1797844800000
+    GrantError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [unsupported_grant_type, invalid_client]
+    Failure:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+  responses:
+    Unauthorized:
+      description: 应用令牌无效或已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Failure'
+    Missing:
+      description: 视频源、会话或媒体文件不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Failure'
+    Capacity:
+      description: 应用令牌或播放会话数量已达上限
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Failure'
+    Unavailable:
+      description: 视频源离线、媒体未就绪、编码不支持或缓存不足
+      headers:
+        Retry-After:
+          description: 重试前等待的秒数
+          schema:
+            type: integer
+            example: 2
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Failure'

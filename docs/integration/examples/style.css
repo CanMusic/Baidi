@@ -1,0 +1,9 @@
+body { margin: 0; color: #dbe4ee; background: #10151e; font: 15px system-ui, sans-serif }
+main { width: min(94%, 960px); margin: 6vh auto }
+video, iframe { display: block; width: 100%; aspect-ratio: 16/9; border: 0; border-radius: 12px; background: #000 }
+nav { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 16px }
+button, select { padding: 10px 20px; border: 1px solid #394553; border-radius: 8px; color: inherit; background: #212b39; font: inherit; cursor: pointer }
+select { max-width: min(60vw, 480px) }
+button { background: #68e0c7; color: #091e20; font-weight: 600 }
+button:disabled { opacity: .6; cursor: default }
+output { color: #a4bed3 }
