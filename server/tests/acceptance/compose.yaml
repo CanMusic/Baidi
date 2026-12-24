@@ -1,0 +1,25 @@
+services:
+  app:
+    image: webrtsp-acceptance:local
+    build:
+      context: ../../../edge
+      dockerfile: deploy/Dockerfile
+    env_file: !reset []
+    environment:
+      AUTH_ENCRYPTION_KEY: ${AUTH_ENCRYPTION_KEY:?请生成验收用的加密密钥}
+      WEBRTC_CANDIDATE: 127.0.0.1:18555
+    ports: !override
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18555:8555/tcp"
+      - "127.0.0.1:18555:8555/udp"
+    volumes: !override
+      - /data
+      - /recordings
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.21.3
+    volumes:
+      - ./mediamtx.yaml:/mediamtx.yml:ro
+    ports:
+      - "127.0.0.1:18554:8554"
+      - "127.0.0.1:19997:9997"

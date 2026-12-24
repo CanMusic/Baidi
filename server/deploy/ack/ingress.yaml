@@ -1,0 +1,121 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: webrtsp-cloud-data
+  namespace: changfeng
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: alicloud-disk-topology-alltype
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webrtsp
+  namespace: changfeng
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: webrtsp
+  template:
+    metadata:
+      labels:
+        app: webrtsp
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: shgbit-rd-registry-ee-r1n2xs-registry.cn-shanghai.cr.aliyuncs.com/space365/baidi-server:0.5.0
+          env:
+            - name: BAIDI_MODE
+              value: server
+            - name: PUBLIC_URL
+              value: https://changfeng.space365.cc
+            - name: WEBRTSP_BASE_PATH
+              value: /webrtsp
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          readinessProbe:
+            httpGet:
+              path: /webrtsp/api/health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /webrtsp/api/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1536Mi
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: totp, mountPath: /home/node/.config/totp/secret, readOnly: true}
+      volumes:
+        - name: totp
+          hostPath:
+            path: /home/node/.config/totp/secret
+            type: File
+        - name: data
+          persistentVolumeClaim:
+            claimName: webrtsp-cloud-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webrtsp
+  namespace: changfeng
+spec:
+  type: ClusterIP
+  selector:
+    app: webrtsp
+  ports:
+    - {name: http, port: 80, targetPort: http, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webrtsp
+  namespace: changfeng
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: changfeng.space365.cc
+      http:
+        paths:
+          - path: /webrtsp
+            pathType: Prefix
+            backend:
+              service:
+                name: webrtsp
+                port:
+                  name: http

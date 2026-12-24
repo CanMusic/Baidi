@@ -14,4 +14,7 @@ __pycache__/
 .DS_Store
 deploy/certs/
 
-deploy/edge/certs/
+edge/deploy/certs/
+
+# Local UI review captures can contain instance identifiers.
+server/docs/ui-screenshots/

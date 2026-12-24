@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Changfeng UX 2bafd35 · src/index.css and tailwind.config.js. Purple accent overrides below. */
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-muted: hsl(var(--muted-foreground));
+  --color-soft: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-border: hsl(var(--border));
+  --color-ring: hsl(var(--ring));
+  --color-sidebar: hsl(var(--sidebar));
+  --color-link: hsl(var(--link));
+  --color-ink: hsl(var(--foreground));
+  --color-canvas: hsl(var(--background));
+  --color-surface: hsl(var(--card));
+  --color-line: hsl(var(--border));
+  --color-primary-ink: hsl(var(--primary-foreground));
+  --color-subtle: hsl(var(--muted));
+  --color-selection: hsl(var(--accent));
+  --color-danger: var(--danger);
+  --color-danger-line: var(--danger-line);
+  --color-danger-surface: var(--danger-surface);
+  --color-danger-solid: #b91c1c;
+  --radius-sm: 2px;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --danger: #b91c1c;
+    --danger-line: #fecaca;
+    --danger-surface: #fef2f2;
+    --background: 270 15% 97%;
+    --foreground: 240 10% 4%;
+    --card: 0 0% 100%;
+    --primary: 271 81% 56%;
+    --primary-foreground: 0 0% 100%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 4% 44%;
+    --accent: 270 95% 93%;
+    --border: 240 6% 90%;
+    --ring: 271 81% 56%;
+    --sidebar: 240 5% 98%;
+    --link: 272 72% 40%;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --danger: #fca5a5;
+    --danger-line: #7f1d1d;
+    --danger-surface: #450a0a;
+    --background: 240 10% 4%;
+    --foreground: 0 0% 98%;
+    --card: 240 6% 10%;
+    --primary: 270 95% 75%;
+    --primary-foreground: 274 87% 15%;
+    --muted: 240 4% 16%;
+    --muted-foreground: 240 5% 68%;
+    --accent: 271 40% 20%;
+    --border: 240 4% 19%;
+    --ring: 270 95% 75%;
+    --sidebar: 240 6% 8%;
+    --link: 269 97% 85%;
+  }
+
+  * { @apply border-line; }
+  html, body, #root { @apply h-full; }
+  body { @apply bg-background font-sans text-sm text-foreground antialiased; }
+  dialog::backdrop { @apply bg-black/50; }
+}
+
+@layer components {
+  .lnk { @apply rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-ring; }
+  .button { @apply inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50; }
+  .field, .field-control { @apply h-9 min-w-0 rounded-md border border-line bg-background px-3 text-sm text-foreground shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring; }
+  .th { @apply h-12 whitespace-nowrap border-b px-4 text-left text-xs font-semibold text-muted-foreground sm:px-6; }
+  .td { @apply border-b px-4 py-4 align-middle text-sm sm:px-6; }
+  .page-gutter { @apply px-4 sm:px-7 xl:px-10 2xl:px-14; }
+}

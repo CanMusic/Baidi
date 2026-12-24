@@ -1,0 +1,21 @@
+services:
+  server:
+    image: baidi-server:local
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data/db:/data
+      - type: bind
+        source: ${HOME}/.config/totp/secret
+        target: /home/node/.config/totp/secret
+        read_only: true
+        bind:
+          create_host_path: false

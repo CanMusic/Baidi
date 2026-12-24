@@ -1,0 +1,19 @@
+{
+  "name": "baidi-edge",
+  "version": "0.5.0",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "pnpm --dir ./server install --frozen-lockfile && pnpm --dir ./web install --frozen-lockfile",
+    "build": "pnpm --dir ./server run build && pnpm --dir ./web run build",
+    "typecheck": "pnpm --dir ./server run typecheck && pnpm --dir ./web run typecheck",
+    "test": "pnpm --dir ./server test && pnpm --dir ./web test",
+    "coverage": "pnpm --dir ./server run coverage",
+    "dev": "pnpm --dir ./server run build && node dev.mjs",
+    "clean": "node clean.mjs",
+    "quality": "node scripts/quality.mjs"
+  },
+  "packageManager": "pnpm@10.29.1"
+}
