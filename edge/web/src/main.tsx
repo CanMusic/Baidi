@@ -15,6 +15,7 @@ const product = 'Baidi Edge'
 const pages = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/streams', label: 'Streams', icon: Video },
+  { to: '/video-wall', label: 'Video wall', icon: Video },
   { to: '/recordings', label: 'Recordings', icon: Film },
   { to: '/settings', label: 'Settings', icon: Settings },
   { to: '/integrations', label: 'Integrations', icon: Plug },
@@ -26,6 +27,7 @@ const StreamsPage = lazy(/** 按需加载视频源页面。 */ async () => ({ de
 const SystemPage = lazy(/** 按需加载仪表盘页面。 */ async () => ({ default: (await import('./system/page')).SystemPage }))
 
 const RecordingsPage = lazy(/** 按需加载录像页面。 */ async () => ({ default: (await import('./recordings/page')).RecordingsPage }))
+const VideoWallPage = lazy(/** 按需加载视频墙页面。 */ async () => ({ default: (await import('./video-wall/page')).VideoWallPage }))
 
 const SettingsPage = lazy(/** 按需加载系统设置页面。 */ async () => ({ default: (await import('./settings/page')).SettingsPage }))
 const PushPage = lazy(/** 按需加载推流页面。 */ async () => ({ default: (await import('./push/page')).PushPage }))
@@ -86,6 +88,7 @@ function AdminRoutes() {
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
           <Route path="/system" element={<Navigate to="/" replace />} />
           <Route path="/streams" element={<Suspense fallback={<PageLoading />}><StreamsPage /></Suspense>} />
+          <Route path="/video-wall" element={<Suspense fallback={<PageLoading />}><VideoWallPage /></Suspense>} />
           <Route path="/settings" element={<Suspense fallback={<PageLoading />}><SettingsPage /></Suspense>} />
           <Route path="/integrations" element={<Suspense fallback={<PageLoading />}><IntegrationsPage /></Suspense>} />
           <Route path="/push" element={<Suspense fallback={<PageLoading />}><PushPage /></Suspense>} />

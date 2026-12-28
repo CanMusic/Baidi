@@ -6,6 +6,23 @@
 
 应用可访问全部已发布源。Changfeng 后端根据登录用户过滤列表，创建会话前再次校验权限。后端保存用户与会话的对应关系。应用密钥和应用令牌仅保存在后端。
 
+## 录像回放
+
+Cloud 提供按节点授权的回放接口。第三方应用必须同时拥有应用回放权限和 Edge 对应 Token 的回放权限。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /api/playback/sources` | 返回已授权回放源和 Edge 在线状态。 |
+| `GET /api/playback/files?sourceId=...&date=YYYY-MM-DD` | 查询指定 Edge 当地日期的完成文件，包含时间轴起止和时区。 |
+| `POST /api/playback/sessions` | 创建固定源的回放会话。可传 `fileId` 锁定手动文件。 |
+| `POST /api/playback/sessions/:id/keepalive`、`DELETE /api/playback/sessions/:id` | 续期或结束回放会话。 |
+| `POST /api/playback/sessions/:id/files/:fileId/access` | 为当前会话签发短时播放或下载地址。 |
+| `GET /api/playback/content/:ticket`、`HEAD /api/playback/content/:ticket` | 读取带 Range 的 MP4。Cloud 按块从 Edge 取回内容。 |
+| `GET /api/playback/player/files` | iframe 播放器按日期查询当前会话文件。 |
+| `POST /api/playback/player/files/:fileId/access` | iframe 播放器换取当前文件短时地址。 |
+
+回放会话默认 90 秒，需要每 30 秒续期。播放器绑定首个 `X-Player-Id`。切换文件会撤销上一文件的读取。撤权、节点断线、源删除和会话结束会取消在途回传。
+
 ### 1. 获取应用令牌
 
 向 `POST /api/live/token` 发送表单。用 HTTP Basic 传入应用 ID 和密钥。

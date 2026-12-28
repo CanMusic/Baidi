@@ -31,7 +31,7 @@ COPY package.json ./
 COPY server/package.json server/pnpm-lock.yaml server/
 RUN pnpm --dir server install --frozen-lockfile --prod \
     && pnpm store prune \
-    && install -d -o node -g node -m 0700 /data /recordings
+    && install -d -o node -g node -m 0700 /data /recordings /media
 COPY --from=build /opt/baidi/server/dist ./server/dist
 COPY --from=build /opt/baidi/web/dist ./web/dist
 COPY --from=ffmpeg-push-build /out/ffmpeg-push /usr/local/bin/
@@ -40,6 +40,6 @@ COPY --from=go2rtc-build /out/go2rtc /usr/local/bin/go2rtc
 COPY --from=go2rtc-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY deploy/run.mjs deploy/go2rtc.yaml ./deploy/
 USER node
-EXPOSE 8080 8555/tcp 8555/udp
+EXPOSE 8080 8555/tcp 8555/udp 8556/tcp
 HEALTHCHECK --interval=5s --timeout=3s --retries=12 CMD ["node", "deploy/run.mjs", "--healthcheck"]
 CMD ["node", "deploy/run.mjs"]

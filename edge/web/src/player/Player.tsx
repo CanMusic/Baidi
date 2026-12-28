@@ -13,6 +13,8 @@ interface PlayerProps {
   autoplay?: boolean;
   standalone?: boolean;
   loginFrom?: string;
+  muted?: boolean;
+  compact?: boolean;
 }
 
 const stateLabels = {
@@ -29,9 +31,10 @@ const stateLabels = {
 type Playback = ReturnType<typeof usePlayback>;
 
 /** 渲染视频画面、播放状态和控制栏。 */
-export function Player({ token, initialMode = 'mse', autoplay = false, standalone = false, live, loginFrom }: PlayerProps) {
+export function Player({ token, initialMode = 'mse', autoplay = false, standalone = false, live, loginFrom, muted: mutedProp, compact = false }: PlayerProps) {
   const [mode, setMode] = useState(initialMode);
-  const [muted, setMuted] = useState(true);
+  const [localMuted, setMuted] = useState(true);
+  const muted = mutedProp ?? localMuted;
   const [selection, setSelection] = useState<'initial' | 'manual' | 'fallback'>('initial');
 
   const fallback = useCallback(/** MSE 播放失败时回退到 WebRTC，当前预览只自动切换一次。 */ () => {
@@ -52,17 +55,17 @@ export function Player({ token, initialMode = 'mse', autoplay = false, standalon
   }
 
   return (
-    <div ref={container} className={`flex w-full flex-col overflow-hidden bg-slate-950 text-slate-100 ${standalone ? 'h-dvh' : 'rounded-xl'}`}>
-      <VideoScreen player={player} muted={muted} standalone={standalone} loginFrom={loginFrom} />
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 bg-slate-950 px-2 py-1.5 sm:px-3">
-        <div className="flex flex-wrap items-center gap-1">
+    <div ref={container} className={`flex w-full flex-col overflow-hidden bg-slate-950 text-slate-100 ${compact ? 'h-full' : standalone ? 'h-dvh' : 'rounded-xl'}`}>
+      <VideoScreen player={player} muted={muted} standalone={standalone || compact} loginFrom={loginFrom} />
+      <div className={compact ? "absolute inset-x-2 top-2 flex justify-end" : "flex min-h-12 flex-wrap items-center justify-between gap-2 bg-slate-950 px-2 py-1.5 sm:px-3"}>
+        {!compact && <div className="flex flex-wrap items-center gap-1">
           <Control label="Stop" action={player.stop} disabled={player.state === 'idle' || player.state === 'authentication-required'}><Square className="size-4" /></Control>
           <Control label={muted ? 'Unmute' : 'Mute'} action={() => setMuted((value) => !value)}>
             {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
           </Control>
           <Control label="Full screen" action={() => void fullscreen()}><Maximize className="size-4" /></Control>
           {!standalone && <ModeSelector mode={mode} onChange={changeMode} />}
-        </div>
+        </div>}
         <PlaybackStatus player={player} controlsError={controlsError} fellBack={selection === 'fallback'} />
       </div>
     </div>

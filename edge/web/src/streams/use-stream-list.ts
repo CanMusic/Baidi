@@ -8,7 +8,7 @@ import type { RowAction } from './row-actions'
 import { useListStore } from './store'
 
 export type StreamDialog = { action: 'create' | 'discover' }
-  | { action: 'preview' | 'edit' | 'probe' | 'copy' | 'delete'; stream: StreamRow }
+  | { action: 'preview' | 'edit' | 'probe' | 'copy' | 'delete' | 'distribution' | 'history'; stream: StreamRow }
 
 type UpdatePage = Dispatch<SetStateAction<StreamPage | undefined>>
 
@@ -50,7 +50,7 @@ export function useStreamList() {
     }
   }, [filters, deferredQuery, page, pageSize, refreshKey, setPage])
 
-  const filtering = Boolean(query.trim() || filters.enabled || filters.state || filters.recordingState || filters.favorite)
+  const filtering = Boolean(query.trim() || filters.enabled || filters.state || filters.recordingState || filters.favorite || filters.cameraState)
   return { data, setData, error, pending, refresh, filtering, page, pageSize }
 }
 
@@ -68,7 +68,7 @@ async function updateStream(action: 'toggle' | 'record' | 'stop-recording', stre
   }
 
   const session = await api.startRecording(stream.token)
-  setData(/** 保留同时进行的计划录像。 */ current => withManualRecording(current, stream.token, session))
+  setData(/** 保留同时进行的滚动录像。 */ current => withManualRecording(current, stream.token, session))
   const status = session.status === 'recording' ? 'started'
     : session.status === 'starting' ? 'starting' : sessionLabels[session.status]
   return ['Manual recording ' + status, session.reason].filter(Boolean).join(' · ')
@@ -81,7 +81,7 @@ export function useStreamActions(setData: UpdatePage, refresh: () => void, notif
   const setPage = useListStore(state => state.setPage)
 
   const onAction = useCallback(/** 区分复制、弹窗和需要刷新的写操作。 */ async (action: RowAction, stream: StreamRow) => {
-    if (action === 'preview' && !stream.playable) return
+    if (action === 'preview' && !stream.playable && !(stream.enabled && stream.cameraState === 'offline')) return
     if (action === 'copy-rtsp') {
       try {
         await copyRtspAddress(stream.rtspUrl)

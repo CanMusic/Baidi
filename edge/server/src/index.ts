@@ -43,6 +43,8 @@ function readSettings() {
     recordings: { directory: inContainer ? '/recordings' : 'data/recordings' },
     go2rtcUrl: 'http://127.0.0.1:1984',
     parallelRtspProbes: inContainer,
+    rtspDistribution: inContainer,
+    mediaDirectory: inContainer ? '/media' : 'data/media',
     publicUrl: process.env.PUBLIC_URL,
     basePath,
     webDist: inContainer || existsSync(webDist) ? webDist : undefined,

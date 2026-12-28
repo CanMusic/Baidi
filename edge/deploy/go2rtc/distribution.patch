@@ -1,0 +1,322 @@
+diff --git a/internal/exec/exec.go b/internal/exec/exec.go
+index 54faca2..ef8cda1 100644
+--- a/internal/exec/exec.go
++++ b/internal/exec/exec.go
+@@ -9,6 +9,8 @@ import (
+ 	"io"
+ 	"net/url"
+ 	"os"
++	"path/filepath"
++	"regexp"
+ 	"slices"
+ 	"strings"
+ 	"sync"
+@@ -29,7 +31,8 @@ import (
+ func Init() {
+ 	var cfg struct {
+ 		Mod struct {
+-			AllowPaths []string `yaml:"allow_paths"`
++			AllowPaths     []string `yaml:"allow_paths"`
++			MediaDirectory string   `yaml:"webrtsp_media"`
+ 		} `yaml:"exec"`
+ 	}
+ 
+@@ -57,10 +60,23 @@ func Init() {
+ 
+ 	streams.HandleFunc("exec", execHandle)
+ 	streams.MarkInsecure("exec")
++	if directory := cfg.Mod.MediaDirectory; filepath.IsAbs(directory) && !strings.ContainsAny(directory, "\"#{}\r\n") {
++		streams.HandleFunc("webrtsp-file", func(source string) (core.Producer, error) {
++			file := strings.TrimPrefix(source, "webrtsp-file:")
++			if !webrtspFile.MatchString(file) {
++				return nil, errors.New("invalid WebRTSP media file")
++			}
++			command := fmt.Sprintf(`exec:ffmpeg -nostdin -v error -re -stream_loop -1 -i "%s" -map 0:v:0 -map 0:a:0? -c copy -f rtsp -rtsp_transport tcp {output}#starttimeout=8`,
++				filepath.Join(directory, file))
++			return execHandle(command)
++		})
++	}
+ 
+ 	log = app.GetLogger("exec")
+ }
+ 
++var webrtspFile = regexp.MustCompile(`^[a-f0-9-]{36}\.mp4$`)
++
+ var allowPaths []string
+ 
+ func execHandle(rawURL string) (prod core.Producer, err error) {
+diff --git a/internal/rtsp/distribution.go b/internal/rtsp/distribution.go
+new file mode 100644
+index 0000000..065547d
+--- /dev/null
++++ b/internal/rtsp/distribution.go
+@@ -0,0 +1,175 @@
++package rtsp
++
++import (
++	"encoding/json"
++	"net"
++	"net/http"
++	"regexp"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/internal/api"
++	"github.com/AlexxIT/go2rtc/internal/app"
++	"github.com/AlexxIT/go2rtc/internal/streams"
++	"github.com/AlexxIT/go2rtc/pkg/rtsp"
++)
++
++type exportSnapshot struct {
++	Username string            `json:"username"`
++	Password string            `json:"password"`
++	Sources  map[string]string `json:"sources"`
++}
++
++type exportClient struct {
++	ID        uint32    `json:"id"`
++	Token     string    `json:"token"`
++	IP        string    `json:"ip"`
++	StartedAt time.Time `json:"startedAt"`
++	engine    string
++}
++
++var exportToken = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
++var exportEngine = regexp.MustCompile("^webrtsp_[0-9a-f]{32}$")
++
++type distribution struct {
++	mu       sync.Mutex
++	snapshot exportSnapshot
++	expires  time.Time
++	clients  map[net.Conn]exportClient
++}
++
++func startDistribution(address string, packetSize uint16) {
++	listener, err := net.Listen("tcp", address)
++	if err != nil {
++		log.Error().Err(err).Msg("[webrtsp] distribution listen")
++		return
++	}
++	state := &distribution{clients: map[net.Conn]exportClient{}}
++	api.HandleFunc("api/webrtsp/distribution", state.update)
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go state.serve(conn, packetSize)
++		}
++	}()
++	go func() {
++		ticker := time.NewTicker(time.Second)
++		defer ticker.Stop()
++		for range ticker.C {
++			state.mu.Lock()
++			if !state.expires.After(time.Now()) {
++				for conn := range state.clients {
++					_ = conn.Close()
++				}
++			}
++			state.mu.Unlock()
++		}
++	}()
++}
++
++func (d *distribution) update(w http.ResponseWriter, r *http.Request) {
++	host, _, err := net.SplitHostPort(r.RemoteAddr)
++	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
++		w.WriteHeader(http.StatusForbidden)
++		return
++	}
++	if r.Method != http.MethodPut {
++		w.WriteHeader(http.StatusMethodNotAllowed)
++		return
++	}
++	var snapshot exportSnapshot
++	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
++	if json.NewDecoder(r.Body).Decode(&snapshot) != nil || (snapshot.Username == "") != (snapshot.Password == "") {
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	for token, engine := range snapshot.Sources {
++		if !exportToken.MatchString(token) || !exportEngine.MatchString(engine) {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++	}
++
++	d.mu.Lock()
++	defer d.mu.Unlock()
++	expired := !d.expires.After(time.Now())
++	changed := d.snapshot.Username != snapshot.Username || d.snapshot.Password != snapshot.Password
++	d.snapshot = snapshot
++	d.expires = time.Now().Add(15 * time.Second)
++	clients := make([]exportClient, 0, len(d.clients))
++	for conn, client := range d.clients {
++		if expired || changed || (client.Token != "" && snapshot.Sources[client.Token] != client.engine) {
++			_ = conn.Close()
++		} else if !client.StartedAt.IsZero() {
++			clients = append(clients, client)
++		}
++	}
++	api.ResponseJSON(w, clients)
++}
++
++func (d *distribution) serve(socket net.Conn, packetSize uint16) {
++	defer socket.Close()
++	client := rtsp.NewServer(socket)
++	client.PacketSize = packetSize
++	peer := exportClient{ID: client.ID, IP: socket.RemoteAddr().(*net.TCPAddr).IP.String()}
++	d.mu.Lock()
++	if !d.expires.After(time.Now()) || len(d.clients) >= 4096 {
++		d.mu.Unlock()
++		return
++	}
++	if d.snapshot.Username != "" {
++		client.Auth(d.snapshot.Username, d.snapshot.Password)
++	}
++	d.clients[socket] = peer
++	d.mu.Unlock()
++	defer func() {
++		d.mu.Lock()
++		delete(d.clients, socket)
++		d.mu.Unlock()
++	}()
++	var release func()
++	defer func() {
++		if release != nil {
++			release()
++		}
++	}()
++	client.Listen(func(message any) {
++		switch message {
++		case rtsp.MethodDescribe:
++			token := strings.TrimPrefix(client.URL.Path, "/")
++			if !exportToken.MatchString(token) {
++				return
++			}
++			d.mu.Lock()
++			name := d.snapshot.Sources[token]
++			peer.Token, peer.engine = token, name
++			d.clients[socket] = peer
++			d.mu.Unlock()
++			stream := streams.Get(name)
++			if name == "" || stream == nil {
++				return
++			}
++			client.SessionName = app.UserAgent
++			for _, media := range defaultMedias {
++				client.Medias = append(client.Medias, media.Clone())
++			}
++			if stream.AddConsumer(client) == nil {
++				release = func() { stream.RemoveConsumer(client) }
++			}
++		case rtsp.MethodPlay:
++			d.mu.Lock()
++			peer.StartedAt = time.Now()
++			d.clients[socket] = peer
++			d.mu.Unlock()
++		}
++	})
++	_ = socket.SetDeadline(time.Now().Add(12 * time.Second))
++	if client.AcceptReadOnly() == nil && release != nil && !peer.StartedAt.IsZero() {
++		_ = socket.SetDeadline(time.Time{})
++		_ = client.Handle()
++	}
++}
+diff --git a/internal/rtsp/rtsp.go b/internal/rtsp/rtsp.go
+index 1f2c06c..b226ca2 100644
+--- a/internal/rtsp/rtsp.go
++++ b/internal/rtsp/rtsp.go
+@@ -18,6 +18,7 @@ import (
+ func Init() {
+ 	var conf struct {
+ 		Mod struct {
++			Distribution string `yaml:"distribution" json:"distribution,omitempty"`
+ 			Listen       string `yaml:"listen" json:"listen"`
+ 			Username     string `yaml:"username" json:"-"`
+ 			Password     string `yaml:"password" json:"-"`
+@@ -60,6 +61,10 @@ func Init() {
+ 		defaultMedias = ParseQuery(query)
+ 	}
+ 
++	if conf.Mod.Distribution != "" {
++		startDistribution(conf.Mod.Distribution, conf.Mod.PacketSize)
++	}
++
+ 	go func() {
+ 		for {
+ 			conn, err := ln.Accept()
+diff --git a/pkg/rtsp/server.go b/pkg/rtsp/server.go
+index 2ded0f2..f906605 100644
+--- a/pkg/rtsp/server.go
++++ b/pkg/rtsp/server.go
+@@ -34,6 +34,15 @@ func (c *Conn) Auth(username, password string) {
+ }
+ 
+ func (c *Conn) Accept() error {
++	return c.accept(false)
++}
++
++// AcceptReadOnly accepts only the RTSP methods needed by TCP playback.
++func (c *Conn) AcceptReadOnly() error {
++	return c.accept(true)
++}
++
++func (c *Conn) accept(readOnly bool) error {
+ 	for {
+ 		req, err := c.ReadRequest()
+ 		if err != nil {
+@@ -64,6 +73,17 @@ func (c *Conn) Accept() error {
+ 			return FailedAuth
+ 		}
+ 
++		if readOnly {
++			switch req.Method {
++			case MethodOptions, MethodDescribe, MethodSetup, MethodPlay, MethodTeardown:
++			default:
++				return c.WriteResponse(&tcp.Response{Status: "405 Method Not Allowed", Request: req})
++			}
++			if req.Method == MethodPlay && (c.mode != core.ModePassiveConsumer || c.state.Load() != StateSetup) {
++				return c.WriteResponse(&tcp.Response{Status: "455 Method Not Valid in This State", Request: req})
++			}
++		}
++
+ 		// Receiver: OPTIONS > DESCRIBE > SETUP... > PLAY > TEARDOWN
+ 		// Sender: OPTIONS > ANNOUNCE > SETUP... > RECORD > TEARDOWN
+ 		switch req.Method {
+@@ -74,6 +94,9 @@ func (c *Conn) Accept() error {
+ 				},
+ 				Request: req,
+ 			}
++			if readOnly {
++				res.Header.Set("Public", "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN")
++			}
+ 			if err = c.WriteResponse(res); err != nil {
+ 				return err
+ 			}
+@@ -106,6 +129,10 @@ func (c *Conn) Accept() error {
+ 			}
+ 
+ 		case MethodDescribe:
++			if readOnly && c.mode == core.ModePassiveConsumer {
++				return c.WriteResponse(&tcp.Response{Status: "455 Method Not Valid in This State", Request: req})
++			}
++			c.URL = req.URL
+ 			c.mode = core.ModePassiveConsumer
+ 			c.Fire(MethodDescribe)
+ 
+@@ -207,7 +234,10 @@ func (c *Conn) Accept() error {
+ 
+ 			res := &tcp.Response{Request: req}
+ 			err = c.WriteResponse(res)
+-			c.playOK.Store(true)
++			c.playOK.Store(err == nil)
++			if err == nil && readOnly {
++				c.Fire(MethodPlay)
++			}
+ 			return err
+ 
+ 		case MethodTeardown:

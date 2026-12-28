@@ -3,7 +3,7 @@ import { DropdownMenu } from 'radix-ui'
 import { IconButton } from '../ui/icon-button'
 import type { StreamRow } from './model'
 
-export type RowAction = 'preview' | 'record' | 'stop-recording' | 'copy-rtsp' | 'edit' | 'toggle' | 'probe' | 'copy' | 'delete'
+export type RowAction = 'preview' | 'record' | 'stop-recording' | 'copy-rtsp' | 'edit' | 'toggle' | 'probe' | 'copy' | 'delete' | 'distribution' | 'history'
 
 const itemClass = 'flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-subtle data-[disabled]:pointer-events-none data-[disabled]:opacity-45 [&>svg]:size-4 [&>svg]:shrink-0'
 

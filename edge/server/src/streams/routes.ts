@@ -1,7 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { Readable } from 'node:stream';
+import type { VideoReceiver } from './video.js';
+import type { Reachability, CameraState } from './reachability.js';
+import type { Mp4Files } from './mp4.js';
+import type { Distribution } from './distribution.js';
 import type { Engine } from './engine.js';
-import { requestContext } from '../core/diagnostics.js';
-import { ApiError } from '../core/http.js';
+import { requestContext, failureDetails } from '../core/diagnostics.js';
+import { ApiError, jsonObject } from '../core/http.js';
 import type { Session as RecordingSession } from '../recordings/repository.js';
 import type { Recordings } from '../recordings/service.js';
 import type { Playback, PlaybackMode } from './playback.js';
@@ -13,8 +18,9 @@ type Token = { Params: { token: string } };
 
 /** 注册视频源管理和播放路由，返回供设备发现使用的摘要函数。 */
 export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: Engine, recordings: Recordings,
-  playback: Playback, deviceNetworks?: string[], push?: PushService, integrations?: Integrations) {
-  const summarize = catalogRoutes(app, store, engine, recordings);
+  playback: Playback, deviceNetworks?: string[], push?: PushService, integrations?: Integrations, distribution?: Distribution, mp4?: Mp4Files,
+  rtspUrl?: string, receiveVideo?: VideoReceiver, camera?: Reachability) {
+  const summarize = catalogRoutes(app, store, engine, recordings, distribution, camera);
 
   /** 更新收藏或连接参数，按需重建媒体连接。 */
   app.put<Token>('/api/streams/:token', async (request, reply) => {
@@ -36,28 +42,114 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
       if (!next.enabled) integrations?.closeSource(next.token);
       playback.closeStream(next.token);
       await engine.sync(requestContext(request));
+      await distribution?.sync();
       await recordings.refresh();
-    } else if (previous.pullMode !== next.pullMode && next.enabled) {
+    } else if ((previous.pullMode !== next.pullMode || previous.rollingEnabled !== next.rollingEnabled) && next.enabled) {
       await engine.sync(requestContext(request));
+      await recordings.refresh();
     }
     app.log.info({ event: 'stream.updated', sourceId: next.token, enabled: next.enabled }, 'Stream updated');
     void reply.header('Cache-Control', 'no-store');
     return summarize(next);
   });
 
-  /** 删除视频源并结束关联的播放和推流。 */
+  /** 返回删除确认和受影响的文件总数及大小。 */
+  app.get<Token>('/api/streams/:token/deletion', async request => {
+    const stream = store.require(request.params.token, true);
+    return { confirmation: stream.generation, ...recordings.deletionImpact(stream.token) };
+  });
+
+  /** 标记删除后关闭各类访问。失败时保留记录供后台重试。 */
   app.delete<Token>('/api/streams/:token', async (request, reply) => {
-    const { token } = store.require(request.params.token);
-    store.delete(token);
+    const { confirmation } = jsonObject(request.body ?? {});
+    await recordings.serial(async () => {
+      const stream = store.markDeleting(request.params.token, confirmation);
+      await remove(stream);
+    });
+    return reply.code(204).send();
+  });
+
+  /** 按依赖顺序结束媒体消费者，清理磁盘后释放标识。 */
+  async function remove(stream: Stream) {
+    const { token, mediaFile } = stream;
     push?.sourceChanged(token, true);
     integrations?.closeSource(token);
     playback.closeStream(token);
+    await distribution?.sync();
+    await recordings.deleteSource(token);
+    await engine.sync({ trigger: 'delete' });
+    if (mediaFile) await mp4?.remove(mediaFile);
+    camera?.remove(token);
+    store.delete(token);
     app.log.info({ event: 'stream.deleted', sourceId: token }, 'Stream deleted');
-    await engine.sync(requestContext(request));
-    await recordings.refresh();
-    void reply.code(204).send();
-  });
+  }
 
+  /** 继续清理因 I/O 错误或关闭而中断的删除。 */
+  async function finishDeletions() {
+    for (const stream of store.all().filter(item => item.deleting)) {
+      await recordings.serial(async () => {
+        const current = store.get(stream.token);
+        if (current?.generation !== stream.generation || !current.deleting) return;
+        try { await remove(current); } catch (error) {
+          app.log.warn({ event: 'stream.delete.retry', sourceId: stream.token, ...failureDetails(error) }, 'Could not complete stream deletion');
+        }
+      });
+    }
+  }
+
+  let cleanupTimer: NodeJS.Timeout | undefined;
+  app.addHook('onReady', async () => {
+    await finishDeletions();
+    cleanupTimer = setInterval(() => void finishDeletions().catch(() => {}), 15_000).unref();
+  });
+  app.addHook('preClose', async () => { clearInterval(cleanupTimer); });
+
+  if (mp4 && rtspUrl) {
+    app.register(/** 只在 MP4 上传接口接收流式请求正文。 */ async uploads => {
+      uploads.addContentTypeParser('video/mp4', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+      uploads.post<{ Body: Readable | Buffer; Querystring: Record<string, string> }>('/api/streams/mp4', { bodyLimit: 1024 * 1024 * 1024 }, async (request, reply) => {
+        const source = request.body instanceof Readable ? request.body : Readable.from(Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body as Uint8Array));
+        const signal = uploadSignal(request);
+        const { token, name, pullMode, enabled, rollingEnabled } = request.query;
+        if ((enabled !== undefined && !['true', 'false'].includes(enabled)) ||
+            (rollingEnabled !== undefined && !['true', 'false'].includes(rollingEnabled))) {
+          throw new ApiError(400, 'INVALID_INPUT', 'Invalid stream settings.');
+        }
+        const options = { token, name, pullMode: pullMode ?? 'on-demand', enabled: enabled !== 'false', rollingEnabled: rollingEnabled === 'true' };
+        if (token && store.get(token)) throw new ApiError(409, 'TOKEN_EXISTS', 'This token is already in use.');
+        const stream = await mp4.save(source, Number(request.headers['content-length']), signal, async file => {
+          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, signal, receiveVideo);
+          return store.create(options, file);
+        });
+        await engine.sync(requestContext(request));
+        await distribution?.sync();
+        await recordings.refresh();
+        return reply.code(201).send(summarize(stream));
+      });
+      uploads.put<Token & { Body: Readable | Buffer }>('/api/streams/:token/mp4', { bodyLimit: 1024 * 1024 * 1024 }, async request => {
+        const source = request.body instanceof Readable ? request.body : Readable.from(Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body as Uint8Array));
+        const current = store.require(request.params.token);
+        if (!current.mediaFile) throw new ApiError(400, 'INVALID_INPUT', 'This stream does not use an MP4 file.');
+        const signal = uploadSignal(request);
+        const stream = await mp4.save(source, Number(request.headers['content-length']), signal, async file => {
+          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, signal, receiveVideo);
+          return store.replaceMedia(current, file);
+        });
+        playback.closeStream(stream.token);
+        integrations?.closeSource(stream.token);
+        push?.sourceChanged(stream.token, false, true);
+        await engine.sync(requestContext(request));
+        await distribution?.sync();
+        await recordings.refresh();
+        await mp4.remove(current.mediaFile);
+        return summarize(stream);
+      });
+    });
+  }
+  app.get<Token>('/api/streams/:token/camera-history', async request => {
+    store.require(request.params.token);
+    return { items: camera?.history(request.params.token) ?? [] };
+  });
   mediaRoutes(app, store, engine, playback, deviceNetworks);
   return summarize;
 }
@@ -72,18 +164,19 @@ function favoriteInput(body: unknown) {
 }
 
 /** 注册视频源目录的查询、导出和新增接口，复用同一套状态摘要。 */
-function catalogRoutes(app: FastifyInstance, store: StreamStore, engine: Engine, recordings: Recordings) {
+function catalogRoutes(app: FastifyInstance, store: StreamStore, engine: Engine, recordings: Recordings, distribution?: Distribution, camera?: Reachability) {
   /** 合并视频源、播放状态和当前录像信息。 */
   function summarize(stream: Stream, sessions = recordings.sessions(stream.token)) {
     const recordingState = sessions.some(item => item.status === 'recording') ? 'recording' : sessions.length ? 'pending' : 'idle';
     const manualRecordingId = sessions.find(item => item.kind === 'manual')?.id ?? null;
-    return { ...stream, status: engine.status(stream), recordingCount: sessions.length, recordingState, manualRecordingId };
+    const { mediaFile, generation: _generation, ...fields } = stream;
+    return { ...fields, cameraState: camera?.status(stream) ?? 'unknown', sourceType: mediaFile ? 'mp4' : 'rtsp', rtspClients: distribution?.connections(stream.token).length, status: engine.status(stream), recordingCount: sessions.length, recordingState, manualRecordingId };
   }
 
   /** 按状态筛选并分页返回视频源。 */
   app.get<{ Querystring: Record<string, unknown> }>('/api/streams', async (request, reply) => {
     void reply.header('Cache-Control', 'no-store');
-    const { q, page, pageSize, favorite, enabled, state, recordingState } = streamQuery(request.query);
+    const { q, page, pageSize, favorite, enabled, state, recordingState, cameraState } = streamQuery(request.query);
     const sessionsByToken = groupSessions(recordings.sessions());
     const favorites = store.favorites();
     const matches = store.matching(q).map(/** 合并播放、连接和收藏状态。 */ stream => ({
@@ -91,19 +184,22 @@ function catalogRoutes(app: FastifyInstance, store: StreamStore, engine: Engine,
       kind: 'local' as const, nodeId: null, nodeName: null, nodeConnected: null,
       connected: engine.online, playable: stream.enabled && engine.available(stream), favorite: favorites.has(stream.token),
     })).filter(/** 同时应用收藏、启用、拉流和录像条件。 */ item =>
+      (!cameraState || item.cameraState === cameraState) &&
       (!favorite || String(item.favorite) === favorite) &&
       (!enabled || String(item.enabled) === enabled) &&
       (!state || (state === 'not-pulling' ? item.status.state !== 'pulling' : item.status.state === state)) &&
       (!recordingState || (recordingState === 'not-recording' ? item.recordingState !== 'recording' : item.recordingState === recordingState)));
-    matches.sort(/** 收藏优先，同名记录按标识稳定排序。 */ (a, b) => Number(b.favorite) - Number(a.favorite) ||
+    const order: Record<CameraState, number> = { online: 0, offline: 1, unknown: 2, disabled: 3 };
+    matches.sort(/** 按在线状态分组，组内按收藏、名称和标识排序。 */ (a, b) =>
+      order[a.cameraState as CameraState] - order[b.cameraState as CameraState] || Number(b.favorite) - Number(a.favorite) ||
       a.name.localeCompare(b.name, 'zh-Hans') || a.token.localeCompare(b.token));
     return { items: matches.slice((page - 1) * pageSize, page * pageSize), total: matches.length, page, pageSize };
   });
 
   /** 导出可迁移的视频源字段。 */
   app.get('/api/streams/config/export', async (_request, reply) => {
-    const streams = store.matching('').map(/** 仅导出可迁移的配置字段。 */ ({ token, name, rtspUrl, enabled, transport, pullMode }) => ({
-      token, name, rtspUrl, enabled, transport, pullMode,
+    const streams = store.matching('').filter(stream => !stream.mediaFile && !stream.deleting).map(/** 仅导出可迁移的配置字段。 */ ({ token, name, rtspUrl, enabled, transport, pullMode, rollingEnabled }) => ({
+      token, name, rtspUrl, enabled, transport, pullMode, ...(rollingEnabled ? { rollingEnabled: true } : {}),
     }));
     app.log.info({ event: 'stream.exported', count: streams.length }, 'Stream configuration exported');
     void reply.header('Cache-Control', 'no-store');
@@ -115,13 +211,14 @@ function catalogRoutes(app: FastifyInstance, store: StreamStore, engine: Engine,
     const stream = store.create(request.body);
     app.log.info({ event: 'stream.created', sourceId: stream.token }, 'Stream created');
     await engine.sync(requestContext(request));
+    await distribution?.sync();
     void reply.header('Cache-Control', 'no-store').code(201).send(summarize(stream));
   });
 
   /** 读取单路视频源及录像摘要。 */
   app.get<Token>('/api/streams/:token', async (request, reply) => {
     void reply.header('Cache-Control', 'no-store');
-    return summarize(store.require(request.params.token));
+    return summarize(store.require(request.params.token, true));
   });
   return summarize;
 }
@@ -173,6 +270,7 @@ function streamQuery(filters: Record<string, unknown>) {
   filterValue(filters.kind, ['local']);
   return {
     ...paging,
+    cameraState: filterValue(filters.cameraState, ['online', 'offline', 'unknown', 'disabled']),
     favorite: filterValue(filters.favorite, ['true', 'false']),
     enabled: filterValue(filters.enabled, ['true', 'false']),
     state: filterValue(filters.state, ['disabled', 'idle', 'pulling', 'unavailable', 'not-pulling']),
@@ -198,4 +296,11 @@ function filterValue(value: unknown, allowed: string[]) {
     throw new ApiError(400, 'INVALID_INPUT', 'Invalid stream status filter.');
   }
   return value;
+}
+
+/** 当上传者断开响应连接时取消仍在进行的校验和转码。 */
+function uploadSignal(request: { raw: { on(event: string, handler: () => void): void } }) {
+  const controller = new AbortController();
+  request.raw.on('aborted', () => controller.abort());
+  return controller.signal;
 }

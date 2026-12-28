@@ -8,6 +8,7 @@ import { registerAuth, type AuthConfig } from './auth/routes.js';
 import { Integrations } from './integrations/store.js';
 import { registerErrors } from './core/errors.js';
 import { PushService } from './push/index.js';
+import { playbackRoutes } from './playback/routes.js';
 import { adminOwner, liveRoutes } from './live.js';
 
 interface Settings {
@@ -58,7 +59,8 @@ export async function buildApp(settings: Settings) {
     app.addHook('onClose', /** 关闭审计数据连接。 */ async () => auth.close());
     const sessions = new Integrations(settings.databasePath);
     app.addHook('onClose', /** 停止会话回收并释放存储。 */ async () => sessions.close());
-    const push = new PushService(settings.databasePath, app.log, source => sessions.closeSource(source));
+    const push = new PushService(settings.databasePath, app.log, source => sessions.closeSource(source, 'hls'),
+      source => sessions.closeSource(source, 'vod'));
     app.log.info({ event: 'database.ready' }, '数据库和业务存储已就绪');
     app.addHook('preClose', /** 先结束推流任务再关闭服务。 */ async () => { await push.close(); });
 
@@ -78,6 +80,7 @@ export async function buildApp(settings: Settings) {
   });
     push.routes(app);
     liveRoutes(app, sessions, push, auth, adminSession, request => (origin ?? request.protocol + '://' + request.host) + base);
+    playbackRoutes(app, sessions, push, adminSession, request => (origin ?? request.protocol + '://' + request.host) + base);
     registerAudit(app, auth);
     if (settings.webDist) await webRoutes(app, settings.webDist, base);
     return app;
@@ -107,7 +110,7 @@ async function webRoutes(app: FastifyInstance, root: string, base: string) {
   const page = async (file: string) => (await readFile(join(root, file), 'utf8'))
     .replace('<head>', '<head>\n    <base href="' + base + '/">');
   const [index, player] = await Promise.all([page('index.html'), page('player.html')]);
-  for (const path of ['/', '/index.html', '/streams', '/nodes', '/integrations', '/player.html']) {
+  for (const path of ['/', '/index.html', '/streams', '/nodes', '/integrations', '/recordings', '/settings/edges', '/streams/:id', '/recording-player.html', '/player.html']) {
     /** 返回对应页面的入口文件。 */
     app.get(path, async (_request, reply) => reply.type('text/html; charset=utf-8').send(path === '/player.html' ? player : index));
   }

@@ -151,3 +151,14 @@ run_acceptance recordings
 - 在桌面和窄屏打开长列表。滚动表格并确认表头和分页保持可见，浏览器页面无纵向滚动条。
 - 在录像文件页分别设置和清除开始、结束时间。检查时间与类型筛选可组合。
 - 新建计划时跨搜索结果选择多个视频源。打开「仅看已选」检查选中项，再保存并核对各源的计划。编辑一条计划并确认其余计划的规则保持原值。
+
+## 媒体服务验收
+
+已新增两组隔离验收。
+
+```sh
+node --test server/tests/acceptance/media-services.test.mjs
+python3 server/tests/acceptance/media-engine.py --edge http://127.0.0.1:18881 --rtsp 127.0.0.1:18854
+```
+
+第一组使用两个 Edge 和两个 Cloud 夹具，覆盖多目标权限、直播与回放隔离、跨日查询、Range、下载、撤权和节点状态。第二组使用固定 Edge 镜像与固定 go2rtc 补丁，覆盖 MP4 兼容文件、离线转码、循环播放、替换失败回滚、外部 RTSP 认证、客户端统计和删除清理。

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { Switch } from 'radix-ui'
 import { Plus, RefreshCw } from 'lucide-react'
 import { messageOf, request } from '../lib/request'
 import { Button } from '../ui/button'
@@ -11,7 +12,10 @@ interface IntegrationApp {
   name: string
   client_id: string
   enabled: boolean
+  live: boolean
+  playback: boolean
 }
+type Grants = Pick<IntegrationApp, 'live' | 'playback'>
 type IssuedApp = IntegrationApp & { client_secret: string }
 const integrations = '/integrations/apps'
 /** 生成第三方应用的管理地址。 */
@@ -21,9 +25,9 @@ const integrationApi = {
   /** 查询第三方应用列表。 */
   list: () => request<{ items: IntegrationApp[] }>(integrations),
   /** 创建第三方应用记录。 */
-  create: (name: string) => request<IssuedApp>(integrations, { method: 'POST', body: { name } }),
+  create: (name: string, grants: Grants) => request<IssuedApp>(integrations, { method: 'POST', body: { name, ...grants } }),
   /** 更新指定第三方应用的字段。 */
-  update: (id: string, body: Partial<Pick<IntegrationApp, 'name' | 'enabled'>>) =>
+  update: (id: string, body: Partial<Pick<IntegrationApp, 'name' | 'enabled' | 'live' | 'playback'>>) =>
     request<IntegrationApp>(integrationPath(id), { method: 'PATCH', body }),
   /** 轮换凭据并返回本次签发的新密钥。 */
   rotate: (id: string) => request<IssuedApp>(integrationPath(id) + '/rotate', { method: 'POST' }),
@@ -37,9 +41,9 @@ const titles = { create: '创建应用', edit: '编辑应用', disable: '停用�
 type Command = Action | { kind: 'enable'; item: IntegrationApp }
 
 /** 列表只保留应用信息，避免在凭据弹窗关闭后仍持有新密钥。 */
-function replaceApp(items: IntegrationApp[] = [], { id, name, enabled, client_id }: IntegrationApp) {
+function replaceApp(items: IntegrationApp[] = [], { id, name, enabled, client_id, live, playback }: IntegrationApp) {
   const next = items.filter(item => item.id !== id)
-  next.push({ id, name, enabled, client_id })
+  next.push({ id, name, enabled, client_id, live, playback })
   return next.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
 }
 
@@ -69,14 +73,14 @@ function useIntegrations() {
   useEffect(/** 首次打开页面时加载第三方应用。 */ () => { void refresh() }, [])
 
   /** 启用可直接执行，其他操作由弹窗确认后执行。 */
-  async function execute(command: Command, name = '') {
+  async function execute(command: Command, name = '', grants: Grants = { live: true, playback: false }) {
     if (busy) return
     setBusy(true)
     setError('')
     try {
       switch (command.kind) {
         case 'create': {
-          const item = await integrationApi.create(name)
+          const item = await integrationApi.create(name, grants)
           setItems(previous => replaceApp(previous, item))
           setCredentials(item)
           break
@@ -84,7 +88,7 @@ function useIntegrations() {
         case 'edit':
         case 'enable':
         case 'disable': {
-          const patch = command.kind === 'edit' ? { name } : { enabled: command.kind === 'enable' }
+          const patch = command.kind === 'edit' ? { name, ...grants } : { enabled: command.kind === 'enable' }
           const item = await integrationApi.update(command.item.id, patch)
           setItems(previous => replaceApp(previous, item))
           break
@@ -118,7 +122,7 @@ interface ActionDialogProps {
   action: Action
   busy: boolean
   error: string
-  onConfirm: (name: string) => void
+  onConfirm: (name: string, grants: Grants) => void
   onClose: () => void
 }
 
@@ -126,10 +130,12 @@ interface ActionDialogProps {
 function ActionDialog({ action, busy, error, onConfirm, onClose }: ActionDialogProps) {
   const [name, setName] = useState(action.kind === 'create' ? '' : action.item.name)
 
-  /** 提交表单内的应用名称。 */
+  const [grants, setGrants] = useState<Grants>(action.kind === 'create' ? { live: true, playback: false } : { live: action.item.live, playback: action.item.playback })
+
+  /** 提交应用名称和权限。 */
   function submit(event: FormEvent) {
     event.preventDefault()
-    onConfirm(name)
+    onConfirm(name, grants)
   }
 
   return (
@@ -142,6 +148,13 @@ function ActionDialog({ action, busy, error, onConfirm, onClose }: ActionDialogP
         ) : (
           <p className="break-words text-sm">确认{titles[action.kind]}「{action.item.name}」？此操作会结束该应用的现有播放。</p>
         )}
+        {(action.kind === 'create' || action.kind === 'edit') && <div className="flex flex-wrap gap-4 text-sm">
+          {(['live', 'playback'] as const).map(permission => <label key={permission} className="flex items-center gap-2">
+            <Switch.Root checked={grants[permission]} onCheckedChange={checked => setGrants(current => ({ ...current, [permission]: checked }))}
+              className="relative h-5 w-9 rounded-full bg-slate-400 data-[state=checked]:bg-primary">
+              <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+            </Switch.Root>{permission === 'live' ? '直播' : '录像回放'}</label>)}
+        </div>}
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
@@ -233,7 +246,7 @@ export function IntegrationsPage() {
       </TableCard></div>
       {action && (
         <ActionDialog action={action} busy={busy} error={error}
-          onConfirm={name => void execute(action, name)} onClose={() => selectAction()} />
+          onConfirm={(name, grants) => void execute(action, name, grants)} onClose={() => selectAction()} />
       )}
       {credentials && <CredentialsDialog credentials={credentials} onClose={() => setCredentials(undefined)} />}
     </>

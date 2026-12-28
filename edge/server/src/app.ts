@@ -8,6 +8,9 @@ import { dirname, join } from 'node:path';
 import fastify, { type FastifyInstance, LogController } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 import type { VideoReceiver } from './streams/video.js';
+import { Reachability, canReadMedia, type CameraProbeOptions } from './streams/reachability.js';
+import { Mp4Files } from './streams/mp4.js';
+import { Distribution } from './streams/distribution.js';
 import { Engine } from './streams/engine.js';
 import { DiagnosticFailure, failureDetails } from './core/diagnostics.js';
 import { onvifRoutes } from './onvif/routes.js';
@@ -30,6 +33,9 @@ interface Settings {
   databasePath: string;
   go2rtcUrl: string;
   parallelRtspProbes?: boolean;
+  rtspDistribution?: boolean;
+  mediaDirectory?: string;
+  cameraProbe?: CameraProbeOptions;
   publicUrl?: string;
   basePath?: string;
   webDist?: string;
@@ -134,20 +140,27 @@ function createServices(app: FastifyInstance, settings: Settings, managementUrl:
     minFreeBytes: initial?.minFreeBytes,
     perSourceLimit: initial?.perSourceLimit,
     totalLimit: initial?.totalLimit,
+    retentionDays: initial?.retentionDays,
   });
   cleanup.afterClose.unshift(() => system.close());
   const auth = settings.authSecret ? new AuthStore(settings.databasePath, settings.authSecret) : undefined;
   if (auth) cleanup.afterClose.unshift(() => auth.close());
   const integrations = auth && new Integrations(settings.databasePath);
   if (integrations) cleanup.beforeClose.push(() => integrations.close());
-  const engine = new Engine(settings.go2rtcUrl, store, app.log, settings.parallelRtspProbes);
+  const engine = new Engine(settings.go2rtcUrl, store, app.log, settings.parallelRtspProbes, settings.mediaDirectory);
   cleanup.afterClose.unshift(() => engine.settle());
+  const distribution = settings.rtspDistribution && settings.authSecret
+    ? new Distribution(settings.databasePath, settings.authSecret, settings.go2rtcUrl, store, app.log) : undefined;
+  if (distribution) cleanup.afterClose.unshift(() => distribution.close());
+  const mp4 = settings.mediaDirectory
+    ? new Mp4Files(settings.mediaDirectory, store, () => system.values.minFreeBytes, app.log) : undefined;
   const playback = new Playback(app.log);
   cleanup.beforeClose.push(() => playback.close());
   const rtspUrl = settings.recordings?.rtspUrl ?? 'rtsp://127.0.0.1:8554/';
-  const push = settings.authSecret && new PushService(settings.databasePath, settings.authSecret, store, engine,
-    rtspUrl, app.log);
-  if (push) cleanup.beforeClose.push(() => push.close());
+  let push: PushService | undefined;
+  const camera = new Reachability(settings.databasePath, store, app.log,
+    file => mp4 && engine.online ? canReadMedia(mp4.path(file)) : Promise.resolve(false), () => push?.refresh(), settings.cameraProbe);
+  cleanup.beforeClose.unshift(() => camera.close());
   const onvif = new OnvifService(store, (source, signal) =>
     engine.verifyVideo(source, rtspUrl, signal, settings.receiveVideo),
   app.log, { ...settings.onvif, allowedNetworks: settings.deviceNetworks });
@@ -156,15 +169,18 @@ function createServices(app: FastifyInstance, settings: Settings, managementUrl:
     directory: join(dirname(settings.databasePath === ':memory:' ? 'data/webrtsp.db' : settings.databasePath), 'recordings'),
   }, app.log, () => system.values);
   cleanup.afterClose.unshift(() => recordings.close());
+  push = settings.authSecret && new PushService(settings.databasePath, settings.authSecret, store, engine,
+    rtspUrl, app.log, recordings, camera);
+  if (push) cleanup.beforeClose.push(() => push?.close());
 
   app.log.info({ event: 'database.ready' }, 'Database and application storage are ready');
-  return { runtime, store, system, auth, integrations, engine, playback, push, onvif, recordings };
+  return { runtime, store, system, auth, integrations, engine, playback, push, onvif, recordings, distribution, mp4, rtspUrl, camera };
 }
 
 /** 在业务路由之前配置生命周期、认证和 WebSocket 支持。 */
 async function configureApp(app: FastifyInstance, settings: Settings, managementUrl: URL | null, cleanup: ReturnType<typeof appCleanup>) {
   const services = createServices(app, settings, managementUrl, cleanup);
-  const { runtime, store, system, auth, integrations, engine, playback, push, onvif, recordings } = services;
+  const { runtime, store, system, auth, integrations, engine, playback, push, onvif, recordings, distribution, mp4, rtspUrl, camera } = services;
   configureLifecycle(app, cleanup, services, settings.syncIntervalMs);
   if (auth) {
     // 数据库中的播放地址可能与管理页面使用不同主机。
@@ -198,9 +214,11 @@ async function configureApp(app: FastifyInstance, settings: Settings, management
   }
   if (push) pushRoutes(app, push);
   recordingRoutes(app, recordings);
-  const summarize = streamRoutes(app, store, engine, recordings, playback, settings.deviceNetworks, push, integrations);
+  distribution?.routes(app);
+  const summarize = streamRoutes(app, store, engine, recordings, playback, settings.deviceNetworks, push, integrations, distribution, mp4, rtspUrl, settings.receiveVideo, camera);
   await onvifRoutes(app, onvif, /** 同步发现的设备后返回视频源摘要。 */ async stream => {
     await engine.sync({ trigger: 'discovery' });
+    await distribution?.sync();
     return summarize(stream);
   });
 
@@ -214,7 +232,7 @@ async function configureApp(app: FastifyInstance, settings: Settings, management
 
 /** 按依赖顺序启动后台服务，避免轮询与关闭流程竞争。 */
 function configureLifecycle(app: FastifyInstance, cleanup: ReturnType<typeof appCleanup>,
-  { engine, runtime, recordings, push }: ReturnType<typeof createServices>, interval?: number) {
+  { engine, runtime, recordings, push, distribution, mp4, camera }: ReturnType<typeof createServices>, interval?: number) {
   let timer: NodeJS.Timeout | undefined;
   let polling = false;
   const pollingFaults = new Faults();
@@ -224,10 +242,13 @@ function configureLifecycle(app: FastifyInstance, cleanup: ReturnType<typeof app
   });
   app.addHook('onReady', /** 先同步媒体状态，再启动采样、录像和推流。 */ async () => {
     try {
+      await mp4?.start();
       await engine.sync({ trigger: 'startup' });
+      await distribution?.sync();
       await runtime.start();
       await recordings.start();
       push?.start();
+      camera.start();
     } catch (error) {
       await cleanup.release();
       throw error;
@@ -235,7 +256,7 @@ function configureLifecycle(app: FastifyInstance, cleanup: ReturnType<typeof app
     timer = setInterval(/** 避免上一轮未结束时重复刷新。 */ () => {
       if (polling) return;
       polling = true;
-      void engine.sync({ trigger: 'periodic' })
+      void engine.sync({ trigger: 'periodic' }).then(async () => { await distribution?.sync(); push?.refresh(); })
         .then(/** 成功刷新后记录故障恢复。 */ () => {
           const restored = pollingFaults.recover('poll');
           if (restored) app.log.info({ event: 'stream.poll.recovered', ...restored }, 'Stream status polling recovered');

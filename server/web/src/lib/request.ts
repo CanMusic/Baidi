@@ -44,8 +44,8 @@ export async function readWithTimeout<T>(
 const lastWarnings = new Map<string, number>()
 
 /** 发送带会话保护的请求并转换接口错误。 */
-export async function request<T>(path: string, options?: { signal?: AbortSignal; method?: string; body?: unknown; keepalive?: boolean }): Promise<T> {
-  const headers: Record<string, string> = {}
+export async function request<T>(path: string, options?: { signal?: AbortSignal; method?: string; body?: unknown; keepalive?: boolean; headers?: Record<string, string> }): Promise<T> {
+  const headers: Record<string, string> = { ...options?.headers }
   if (options?.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options?.method && !['GET', 'HEAD'].includes(options.method)) headers['X-Requested-With'] = 'changfeng'
   /** 发送请求并统一处理会话过期和接口错误。 */

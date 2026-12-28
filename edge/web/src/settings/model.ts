@@ -5,6 +5,7 @@ export interface SystemSettings {
   minFreeBytes: number
   perSourceLimit: number
   totalLimit: number
+  retentionDays: number
 }
 
 export interface SettingsSnapshot {

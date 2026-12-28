@@ -7,12 +7,13 @@ import { Input, Select } from '../ui/forms'
 import { IconButton } from '../ui/icon-button'
 import { formatDuration, recordingKindLabels, type RecordingFile, type RecordingKind } from './model'
 import { usePolledQuery } from '../hooks/use-polled-query.ts'
+import { RecordingPlayer } from './player'
 import { cell, Confirm, ErrorNotice, RecordingTable, timeLabel, useTablePage } from './shared'
 
 type FileDialog = { mode: 'play' | 'rename' | 'delete'; file: RecordingFile }
 
 /** 管理录像文件的筛选、回放、下载和删除。 */
-export function Files({ token }: { token?: string }) {
+export function Files({ token, history }: { token?: string; history: boolean }) {
   const [q, setQ] = useState('')
   const [kind, setKind] = useState<RecordingKind | 'all'>('all')
   const [from, setFrom] = useState('')
@@ -22,10 +23,10 @@ export function Files({ token }: { token?: string }) {
   const [dialog, setDialog] = useState<FileDialog>()
   const deferred = useDeferredValue(q)
   const load = useCallback(/** 按当前条件请求一页录像文件。 */ async (signal: AbortSignal) => api.recordingFiles(deferred.trim(), token, page, pageSize, signal, {
-    kind: kind === 'all' ? undefined : kind,
+    history, kind: kind === 'all' ? undefined : kind,
     from: from ? new Date(from).toISOString() : undefined,
     to: to ? new Date(to).toISOString() : undefined,
-  }), [deferred, token, page, pageSize, kind, from, to])
+  }), [deferred, token, page, pageSize, kind, from, to, history])
   const { data, error, refresh } = usePolledQuery(load)
   /** 关闭当前录像文件的操作窗口。 */
   const close = () => setDialog(undefined)
@@ -34,7 +35,7 @@ export function Files({ token }: { token?: string }) {
       <Input aria-label="Search recording files" placeholder="Search by name or stream" className="h-9 min-w-36 max-w-72 flex-1" value={q}
         onChange={/** 更新检索词并回到首页。 */ event => { setQ(event.target.value); setPage(1) }} />
       <Select label="Recording type" value={kind} onValueChange={/** 更新类型筛选并回到首页。 */ value => { setKind(value as RecordingKind | 'all'); setPage(1) }}
-        options={[{ value: 'all', label: 'All types' }, ...Object.entries(recordingKindLabels).map(([value, label]) => ({ value, label }))]} />
+        options={[{ value: 'all', label: 'All types' }, ...Object.entries(recordingKindLabels).filter(([value]) => history ? value !== 'rolling' : value !== 'scheduled').map(([value, label]) => ({ value, label }))]} />
       <fieldset className="grid w-full max-w-[33rem] grid-cols-1 gap-2 min-[580px]:max-md:grid-cols-2 min-[860px]:grid-cols-2 xl:w-[33rem]">
         <legend className="sr-only">Recording date range</legend>
         <TimeField label="Start time" value={from} onChange={/** 设置时间下限并回到首页。 */ value => { setFrom(value); setPage(1) }} />
@@ -84,7 +85,7 @@ function Playback({ file, onClose }: { file: RecordingFile; onClose: () => void 
     {file.gapBefore && <p className="bg-amber-50 px-4 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
       Gap in recording: {timeLabel(file.gapBefore.startedAt)}  to {timeLabel(file.gapBefore.endedAt)}
     </p>}
-    <video autoPlay controls playsInline preload="metadata" className="aspect-video w-full bg-black" src={api.recordingContent(file.id)} />
+    <RecordingPlayer fileId={file.id} source={api.recordingContent(file.id)} />
   </Modal>
 }
 

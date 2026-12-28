@@ -27,7 +27,7 @@ export function liveRoutes(app: FastifyInstance, sessions: Integrations, push: P
   applicationRoutes(app, sessions);
   /** 列出第三方可用的视频源。 */
   app.get('/api/live/sources', async request => {
-    authorize(sessions, request);
+    liveOwner(sessions, request);
     return { items: push.sources().map(({ id, name, available }) => ({ id, name, available })) };
   });
 
@@ -35,7 +35,7 @@ export function liveRoutes(app: FastifyInstance, sessions: Integrations, push: P
   for (const root of ['/api/live/sessions', '/api/play/sessions']) {
     /** 区分第三方应用和管理端的播放授权。 */
     const owner = (request: FastifyRequest) => root === '/api/live/sessions'
-      ? authorize(sessions, request) : adminOwner(adminSession(request));
+      ? liveOwner(sessions, request) : adminOwner(adminSession(request));
     /** 创建会话并生成媒体链接。 */
     app.post(root, async (request, reply) => {
       const ownerId = owner(request);
@@ -51,10 +51,10 @@ export function liveRoutes(app: FastifyInstance, sessions: Integrations, push: P
       return reply.code(201).send({ id, url, hlsUrl: base + '/api/live/hls/' + id + '/index.m3u8', playbackToken: key, expiresAt });
     });
     /** 延长所属会话的有效期。 */
-    app.post<Id>(root + '/:id/keepalive', async request => sessions.keepalive(owner(request), request.params.id));
+    app.post<Id>(root + '/:id/keepalive', async request => sessions.keepalive(owner(request), request.params.id, 'hls'));
     /** 撤销播放授权。 */
     app.delete<Id>(root + '/:id', async (request, reply) => {
-      sessions.end(owner(request), request.params.id);
+      sessions.end(owner(request), request.params.id, 'hls');
       auth.audit({ action: 'live.session.end', target: request.params.id, source: request.ip, outcome: 'success' });
       return reply.code(204).send();
     });
@@ -99,4 +99,11 @@ function hlsRoutes(app: FastifyInstance, sessions: Integrations, push: PushServi
       return reply.type(type).send(buffer);
     });
   });
+}
+
+/** 检查第三方应用是否具有直播权限。 */
+function liveOwner(sessions: Integrations, request: FastifyRequest) {
+  const id = authorize(sessions, request);
+  if (!sessions.allows(id, 'live')) throw new ApiError(403, 'LIVE_DENIED', '应用没有直播权限');
+  return id;
 }

@@ -22,6 +22,8 @@ export interface Stream {
   reconnecting: boolean
   available: boolean
   streaming: boolean
+  camera?: string
+  media?: string
 }
 
 export interface PlaySession {

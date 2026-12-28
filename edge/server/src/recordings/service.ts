@@ -12,9 +12,8 @@ import { ApiError } from '../core/http.js';
 import { engineName, type StreamStore } from '../streams/store.js';
 import { RecordingFiles } from './files.js';
 import { ffmpegMedia, type MediaWorker, type RecordingMedia } from './media.js';
-import { RecordingRepository, type Attempt, type Session } from './repository.js';
+import { RecordingRepository, type Attempt, type RecordingFile, type Session } from './repository.js';
 import { RecordingStatus } from './status.js';
-import { localClock, type Plan, type PlanInput } from './schedule.js';
 
 type Active = {
   attempt: Attempt;
@@ -32,8 +31,6 @@ const missing = (label: string) => new ApiError(404, 'RECORDING_NOT_FOUND', labe
 export class Recordings {
   readonly repo: RecordingRepository;
   readonly files: RecordingFiles;
-  private clockZone: string;
-  private clock: ReturnType<typeof localClock>;
   private readonly media: RecordingMedia;
   private readonly active = new Map<string, Active>();
   private readonly retryAt = new Map<string, number>();
@@ -49,8 +46,6 @@ export class Recordings {
   /** 按配置时区创建调度时钟，校验 RTSP 地址后再打开录像库、配置媒体进程和磁盘检查。 */
   constructor(databasePath: string, private store: StreamStore, private settings: RecordingSettings,
     private logger: FastifyBaseLogger, private readonly configuration: () => SystemSettings) {
-    this.clockZone = this.timeZone;
-    this.clock = localClock(this.clockZone);
     this.rtspUrl = new URL(settings.rtspUrl ?? 'rtsp://127.0.0.1:8554/');
     if (this.rtspUrl.protocol !== 'rtsp:' || !this.rtspUrl.hostname) throw new Error('Invalid recording RTSP URL.');
     this.repo = new RecordingRepository(databasePath);
@@ -137,64 +132,54 @@ export class Recordings {
     });
   }
 
+  /** 一次提交多个源的滚动录像开关。 */
+  setRolling(tokens: string[], enabled: boolean) {
+    return this.serial(async () => {
+      this.store.setRolling(tokens, enabled);
+      return this.reconcileAfterCommit({ operation: 'rolling-switch', count: tokens.length }, { items: tokens });
+    });
+  }
+
   /** 停止会话并处理当前计划窗口。 */
   stop(id: string) {
     return this.serial(/** 停止会话并保留本次计划的停止标记。 */ async () => {
       const session = this.sessions().find(item => item.id === id);
       if (!session) throw missing('Recording session');
-      if (session.planId) this.repo.save('session', { ...session, stopped: true });
-      else this.repo.remove('session', id);
+      if (session.kind === 'rolling') {
+        const stream = this.store.require(session.token);
+        this.store.update(stream, { rollingEnabled: false });
+      }
+      this.repo.remove('session', id);
       this.logger.info({ event: 'recording.stopped', recordingId: id }, 'Recording session stopped');
       await this.reconcileAfterCommit({ operation: 'stop-session', recordingId: id }, undefined);
     });
   }
 
-  /** 创建或更新计划并重新计算调度。 */
-  savePlan(input: PlanInput, id?: string) {
-    return this.serial(/** 校验目标计划后提交变更。 */ async () => {
-      if (id && !this.repo.get('plan', id)) throw missing('Recording schedule');
-      this.store.require(input.token);
-      const plan = { ...input, id: id ?? randomUUID() };
-      this.repo.save('plan', plan);
-      return this.reconcileAfterCommit({ operation: 'save-plan', planId: plan.id }, plan);
-    });
+  /** 汇总会随视频源删除的已完成录像。 */
+  deletionImpact(token: string) {
+    const files = this.repo.linked<RecordingFile>('file', token);
+    return { count: files.length, sizeBytes: files.reduce((total, file) => total + file.sizeBytes, 0) };
   }
 
-  /** 启用或暂停指定录像计划。 */
-  setPlanEnabled(id: string, enabled: boolean) {
-    return this.serial(/** 更新启用状态并重新调度。 */ async () => {
-      const plan = this.repo.get<Plan>('plan', id);
-      if (!plan) throw missing('Recording schedule');
-      const updated = { ...plan, enabled };
-      this.repo.save('plan', updated);
-      return this.reconcileAfterCommit({ operation: 'set-plan-enabled', planId: id }, updated);
-    });
-  }
-
-  /** 批量为多个视频源保存计划。 */
-  createPlans(inputs: PlanInput[]) {
-    return this.serial(/** 先验证全部来源再提交批量计划。 */ async () => {
-      for (const input of inputs) this.store.require(input.token);
-      const plans = inputs.map(input => ({ ...input, id: randomUUID() }));
-      this.repo.savePlans(plans);
-      return this.reconcileAfterCommit({ operation: 'create-plans', planCount: plans.length }, plans);
-    });
-  }
-
-  /** 删除计划并清理关联的调度状态。 */
-  deletePlan(id: string) {
-    return this.serial(/** 删除指定计划并更新调度。 */ async () => {
-      if (!this.repo.get('plan', id)) throw missing('Recording schedule');
-      this.repo.remove('plan', id);
-      await this.reconcileAfterCommit({ operation: 'delete-plan', planId: id }, undefined);
-    });
+  /** 在串行队列中结束录制和访问，删除关联文件及未索引尾段。 */
+  async deleteSource(token: string) {
+    for (const session of this.sessions(token)) {
+      this.repo.remove('session', session.id);
+      const active = this.active.get(session.id);
+      if (!active) continue;
+      active.ended = true;
+      active.worker.stop();
+      await this.finish(session.id, active, false);
+    }
+    for (const file of this.repo.linked<RecordingFile>('file', token)) await this.files.remove(file);
+    for (const attempt of this.repo.linked<Attempt>('attempt', token)) await this.files.removeAttempt(attempt);
   }
 
   /** 将调度刷新加入串行队列。 */
   refresh() { return this.serial(() => this.reconcile()); }
 
   /** 持久化完成后执行调度，失败时交给周期任务重试。 */
-  private async reconcileAfterCommit<T>(context: { operation: string; recordingId?: string; planId?: string; planCount?: number },
+  private async reconcileAfterCommit<T>(context: { operation: string; recordingId?: string; count?: number },
     committed: T, current?: () => T): Promise<T> {
     try {
       await this.reconcile();
@@ -210,22 +195,20 @@ export class Recordings {
   private now() { return this.settings.now?.() ?? new Date(); }
 
   /** 同时检查总任务数和单路录像上限。 */
-  private hasCapacity(token: string, items: Array<{ token: string }>) {
+  private hasCapacity(token: string, items: Session[]) {
     const { totalLimit, perSourceLimit } = this.configuration();
-    return items.length < totalLimit && items.filter(item => item.token === token).length < perSourceLimit;
+    const totalAvailable = totalLimit === 0 || items.length < totalLimit;
+    return totalAvailable && items.filter(item => item.token === token).length < perSourceLimit;
   }
 
   /** 比较目标会话与在运行的进程，决定启动、停止或重试。 */
   private async reconcile() {
     if (this.closed) return;
-    if (this.clockZone !== this.timeZone) {
-      this.clockZone = this.timeZone;
-      this.clock = localClock(this.clockZone);
-    }
-    updateSchedule(this.repo, this.store, this.clock, this.now());
+    updateSchedule(this.repo, this.store, this.now());
+    await this.cleanupRollingFiles();
     const wanted = this.sessions();
     const byId = new Map(wanted.map(item => [item.id, item]));
-    const diskReady = wanted.length === 0 || await this.disk.diskReady();
+    const diskReady = wanted.length === 0 || await this.reclaimSpace();
     if (this.closed) return;
     await this.finishInactive(byId, diskReady);
     if (this.closed) return;
@@ -237,7 +220,7 @@ export class Recordings {
     const occupied = wanted.filter(item => this.active.has(item.id));
     // 进程收尾期间会话可能更新。重新读取待启动会话，手动录像优先。
     const pending = this.sessions().filter(item => !this.active.has(item.id))
-      .sort((a, b) => Number(!!a.planId) - Number(!!b.planId));
+      .sort((a, b) => Number(a.kind !== 'manual') - Number(b.kind !== 'manual'));
     const attempts = pending.length ? this.repo.list<Attempt>('attempt') : [];
     const predecessors = new Set(attempts.map(attempt => attempt.previousAttemptId));
     for (const session of pending) {
@@ -247,7 +230,9 @@ export class Recordings {
       const previous = attempts.find(attempt => attempt.sessionId === session.id && !predecessors.has(attempt.id));
       if (await this.launch(session, engineName(stream), previous?.id)) occupied.push(session);
     }
-    if (!this.closed) await this.index.indexAttempts(this.active);
+    if (!this.closed) {
+      await this.index.indexAttempts(this.active);
+    }
   }
 
   /** 停止不再需要或无进度的进程，并等待所有退出的进程释放名额。 */
@@ -293,6 +278,32 @@ export class Recordings {
     return stream;
   }
 
+  /** 按滚动录像保留天数清理已完成文件，手动和升级前历史文件始终保留。 */
+  private async cleanupRollingFiles() {
+    const days = this.configuration().retentionDays;
+    const cutoff = this.now().getTime() - days * 24 * 60 * 60 * 1000;
+    for (const file of this.repo.rollingFiles(new Date(cutoff).toISOString())) {
+      if (!this.files.inUse(file.id)) await this.removeRolling(file, 'expired');
+    }
+  }
+
+  /** 空间不足时按结束时间回收最早的滚动文件，直到恢复容量。 */
+  private async reclaimSpace() {
+    if (await this.disk.diskReady()) return true;
+    for (const file of this.repo.rollingFiles()) {
+      if (this.files.inUse(file.id)) continue;
+      await this.removeRolling(file, 'low-space');
+      if (await this.disk.diskReady()) return true;
+    }
+    return false;
+  }
+
+  /** 删除滚动片段并记录清理原因。 */
+  private async removeRolling(file: RecordingFile, reason: string) {
+    await this.files.remove(file);
+    this.logger.info({ event: 'recording.rolling.removed', recordingId: file.id, reason }, 'Rolling recording removed');
+  }
+
   /** 提供仪表盘使用的录像磁盘容量快照。 */
   diskStatus() { return this.disk.diskStatus(); }
 
@@ -300,7 +311,7 @@ export class Recordings {
   private async launch(session: Session, key: string, previousAttemptId?: string) {
     const { id, token, sourceName, kind } = session;
     const attempt = {
-      id: randomUUID(), token, sourceName, sessionId: id, kind,
+      id: randomUUID(), token, sourceName, sessionId: id, kind, linked: true,
       gapStartedAt: session.gapStartedAt, previousAttemptId,
     };
     try {
@@ -315,6 +326,7 @@ export class Recordings {
       this.status.set(session, 'starting');
       const worker = this.media.start({
         directory,
+        segmentSeconds: kind === 'rolling' ? 1800 : undefined,
         url: url.href,
         /** 仅接收当前进程的进度，忽略停止或替换后迟到的回调。 */
         onProgress: () => {

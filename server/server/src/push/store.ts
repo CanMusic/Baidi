@@ -3,7 +3,10 @@ import { digestToken } from '../auth/crypto.js';
 import { ApiError } from '../core/http.js';
 import { openDatabase } from '../core/database.js';
 
-export type Source = { id: string; name: string };
+export type Source = {
+  id: string; name: string; live?: boolean; enabled?: boolean; playback?: boolean;
+  playbackVersion?: string; camera?: string; media?: string;
+};
 type Node = { id: string; name: string; enabled: boolean };
 
 export class NodeStore {

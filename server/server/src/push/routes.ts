@@ -62,7 +62,7 @@ export function pushRoutes(app: FastifyInstance, store: NodeStore, service: Push
 function streamRoutes(app: FastifyInstance, store: NodeStore, service: PushService) {
   const denials = new Faults();
   /** 接管通过认证的控制连接。 */
-  app.get(streams + '/control', {
+  for (const version of [1, 2]) app.get(streams + '/control' + (version === 2 ? '/v2' : ''), {
     websocket: true,
     /** 在协议升级前检查本次连接的访问条件。 */
     preValidation: async request => {
@@ -78,11 +78,21 @@ function streamRoutes(app: FastifyInstance, store: NodeStore, service: PushServi
       const restored = denials.recover(id);
       if (restored) request.log.info({ event: 'push.auth.recovered', nodeId: id, ...restored }, '节点认证已恢复');
     },
-  }, (socket, request) => service.accept(request.headers['x-webrtsp-node'] as string, socket));
+  }, (socket, request) => service.accept(request.headers['x-webrtsp-node'] as string, socket, version));
 
   app.register(/** 在媒体上传范围内使用二进制正文解析。 */ async uploads => {
     uploads.removeAllContentTypeParsers();
     uploads.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+    /** 接收当前回放请求的下一个文件块。 */
+    uploads.put<{ Params: { id: string; offset: string }; Body: Buffer }>('/api/push/recordings/:id/:offset', {
+      bodyLimit: 1024 * 1024,
+      onRequest: async request => {
+        service.recordings.authorize(request.params.id, request.params.offset, request.headers.authorization);
+      },
+    }, async (request, reply) => {
+      await service.recordings.write(request.params.id, request.params.offset, request.headers.authorization, request.body);
+      return reply.code(204).send();
+    });
     /** 校验媒体文件并交给推流缓存。 */
     uploads.put<{ Params: { streamId: string; file: string }; Body: Buffer }>(streams + '/:streamId/:file', {
       bodyLimit: 16 * 1024 * 1024,

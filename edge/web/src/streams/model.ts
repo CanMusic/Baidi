@@ -6,7 +6,9 @@ export type PullMode = 'on-demand' | 'always'
 export type PlaybackMode = 'rtc' | 'mse'
 type PullState = 'disabled' | 'idle' | 'pulling' | 'unavailable'
 type RecordingState = 'idle' | 'pending' | 'recording'
+export type CameraState = 'unknown' | 'online' | 'offline' | 'disabled'
 export interface StreamFilters {
+  cameraState?: CameraState
   enabled?: 'true' | 'false'
   state?: 'pulling' | 'not-pulling'
   recordingState?: 'recording' | 'not-recording'
@@ -26,6 +28,10 @@ interface StreamStatus extends MediaInfo {
 }
 
 export interface Stream {
+  sourceType?: 'rtsp' | 'mp4'
+  cameraState?: CameraState
+  rtspClients?: number
+  deleting?: boolean
   recordingCount: number
   recordingState: RecordingState
   manualRecordingId: string | null
@@ -35,6 +41,7 @@ export interface Stream {
   enabled: boolean
   transport: Transport
   pullMode: PullMode
+  rollingEnabled?: boolean
   createdAt: string
   updatedAt: string
   status: StreamStatus
@@ -56,6 +63,7 @@ export interface StreamDraft {
   enabled: boolean
   transport: Transport
   pullMode: PullMode
+  rollingEnabled?: boolean
 }
 
 export interface ProbeResult extends MediaInfo {
@@ -67,6 +75,9 @@ export interface ProbeResult extends MediaInfo {
 export function streamPayload(draft: StreamDraft, original?: Omit<StreamDraft, 'token'>): Partial<StreamDraft> {
   const name = draft.name.trim()
   const rtspUrl = draft.rtspUrl.trim()
+  const rollingChange = original
+    ? (draft.rollingEnabled !== original.rollingEnabled ? { rollingEnabled: draft.rollingEnabled ?? false } : {})
+    : (draft.rollingEnabled ? { rollingEnabled: true } : {})
   return {
     ...(!original ? { token: draft.token.trim() } : {}),
     ...(!original || name !== original.name ? { name } : {}),
@@ -74,6 +85,7 @@ export function streamPayload(draft: StreamDraft, original?: Omit<StreamDraft, '
     ...(!original || draft.transport !== original.transport ? { transport: draft.transport } : {}),
     ...(!original || draft.pullMode !== original.pullMode ? { pullMode: draft.pullMode } : {}),
     ...(!original || draft.enabled !== original.enabled ? { enabled: draft.enabled } : {}),
+    ...rollingChange,
   }
 }
 
@@ -118,7 +130,7 @@ export function withUpdatedStream(page: StreamPage | undefined, result: Stream):
   return {
     ...page,
     items: page.items.map(/** 只替换本次操作的视频源。 */ item => item.token === result.token
-      ? { ...item, ...result, playable: Boolean(item.connected && result.enabled) }
+      ? { ...item, ...result, playable: Boolean(item.connected && result.enabled && !result.deleting) }
       : item),
   }
 }

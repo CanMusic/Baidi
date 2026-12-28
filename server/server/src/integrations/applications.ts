@@ -16,13 +16,14 @@ export function applicationRoutes(app: FastifyInstance, integrations: Integratio
   /** 创建应用并一次性返回密钥。 */
   app.post(adminPath, async (request, reply) => {
     reply.header('Cache-Control', 'no-store').code(201);
-    return integrations.create(nameOf(jsonObject(request.body).name));
+    const { name, live, playback } = jsonObject(request.body);
+    return integrations.create(nameOf(name), optionalBoolean(live), optionalBoolean(playback));
   });
   /** 更新应用名称或授权状态。 */
   app.patch<Id>(adminPath + '/:id', async request => {
-    const { name, enabled } = jsonObject(request.body);
-    if (enabled !== undefined && typeof enabled !== 'boolean') throw invalid('应用状态无效');
-    return integrations.update(request.params.id, { name: name === undefined ? undefined : nameOf(name), enabled });
+    const { name, enabled, live, playback } = jsonObject(request.body);
+    return integrations.update(request.params.id, { name: name === undefined ? undefined : nameOf(name),
+      enabled: optionalBoolean(enabled), live: optionalBoolean(live), playback: optionalBoolean(playback) });
   });
   /** 轮换应用访问密钥。 */
   app.post<Id>(adminPath + '/:id/rotate', async (request, reply) => {
@@ -76,4 +77,10 @@ function nameOf(value: unknown) {
   const name = typeof value === 'string' ? value.trim() : '';
   if (!name || name.length > 100) throw invalid('应用名称须为 1 至 100 个字符');
   return name;
+}
+
+/** 校验可选的应用权限和状态字段。 */
+function optionalBoolean(value: unknown) {
+  if (value === undefined || typeof value === 'boolean') return value;
+  throw invalid('应用状态或授权无效');
 }

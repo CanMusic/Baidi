@@ -140,6 +140,23 @@ REST、播放页面和 WebSocket 使用同一个 HTTP 或 HTTPS 源。以下路�
 | `DELETE /files/:id` | 删除录像文件及索引。返回 `204`。 |
 | `GET /files/:id/content`、`HEAD /files/:id/content` | 以 `video/mp4` 提供文件。加 `?download=true` 下载。支持单个字节范围，有效范围返回 `206`，无效范围返回 `416`。 |
 
+## 媒体服务扩展
+
+Edge 视频源增加 `sourceType`、`cameraState`、`rtspClients` 和 `rollingEnabled` 字段。`cameraState` 为 `online`、`offline`、`unknown` 或 `disabled`。列表支持 `cameraState` 筛选。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /api/streams/:token/deletion` | 返回删除确认标识、升级后录像文件数量和总大小。 |
+| `DELETE /api/streams/:token` | 正文必须包含此前返回的 `confirmation`。系统停止录制和访问，清理升级后文件，完成后才释放 Token。升级前历史文件保留。 |
+| `GET /api/streams/:token/distribution` | 返回无凭据 RTSP 地址和外部客户端信息。查询参数 `credentials=true` 仅用于管理员复制完整地址。 |
+| `GET /api/streams/:token/camera-history` | 返回近 7 天摄像机离线区间。 |
+| `GET /api/settings/rtsp`、`PUT /api/settings/rtsp` | 读取或更新 RTSP 分发主机、全局用户名和密码。 |
+| `POST /api/streams/mp4` | 使用 `video/mp4` 正文上传 MP4。查询参数包含 `token`、`name`、`enabled`、`pullMode` 和 `rollingEnabled`。 |
+| `PUT /api/streams/:token/mp4` | 原子替换 MP4 文件，保留 Token 和分发地址。 |
+| `PUT /api/recordings/rolling` | 正文包含 `tokens` 和 `enabled`，逐路或批量启停滚动录像。 |
+| `GET /api/recordings/files?date=YYYY-MM-DD` | 按 Edge 时区查询整日完成录像，并返回 `from`、`to`、`timeZone`。 |
+| `POST /api/recordings/files/:id/hold`、`DELETE /api/recordings/holds/:owner` | 保护正在回放的文件，清理任务会跳过持有文件。 |
+
 会话包含 `id`、`token`、`sourceName`、`createdAt`、`kind`、`status` 和可选的 `reason`。`kind` 为 `manual` 或 `scheduled`。`status` 为 `starting`、`recording`、`waiting`、`retrying` 或 `paused`。
 
 会话和计划变更的成功响应表示目标状态已写入 SQLite。服务会尝试立即调度。调度失败时，已保存的操作仍返回成功，由周期调度继续处理。使用会话状态确认实际录像进度。

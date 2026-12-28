@@ -29,10 +29,10 @@ async function fixture(t, { inspectFile, ...limits } = {}) {
   await once(engine, 'listening');
   let app;
   const media = {
-    start({ url, directory, onProgress }) {
+    start({ url, directory, onProgress, segmentSeconds }) {
       let done;
       const finished = new Promise(resolve => { done = resolve; });
-      const worker = { directory, url, onProgress, finished, stop: () => { worker.stopped = true; done(); }, drop: done };
+      const worker = { directory, url, onProgress, segmentSeconds, finished, stop: () => { worker.stopped = true; done(); }, drop: done };
       workers.push(worker);
       return worker;
     },
@@ -72,11 +72,15 @@ async function fixture(t, { inspectFile, ...limits } = {}) {
   const create = (entry = camera) => call('POST', '/api/streams', entry);
   const record = (token = 'camera') => call('POST', base + '/sessions', { token });
   const stop = id => call('POST', base + '/sessions/' + id + '/stop');
-  const savePlan = (overrides = {}) => call('POST', base + '/plans', {
-    token: 'camera', name: '夜班', enabled: true, days: [1], startTime: '23:00', endTime: '01:00', ...overrides,
-  });
+  const savePlan = (overrides = {}) => call('POST', base + '/plans', { token: 'camera', name: '旧计划', enabled: true, days: [1], startTime: '23:00', endTime: '01:00', ...overrides });
+  const rolling = (enabled = true, tokens = ['camera']) => call('PUT', base + '/rolling', { tokens, enabled });
+  const remove = async (token = 'camera') => {
+    const path = '/api/streams/' + token;
+    const { confirmation } = (await call('GET', path + '/deletion')).json();
+    return call('DELETE', path, { confirmation });
+  };
   return {
-    directory, call, list, create, record, stop, sessions, savePlan, workers, streams,
+    directory, call, list, create, record, stop, sessions, rolling, remove, workers, streams,
     time(value) { now = new Date(value); },
     disk(value) { freeBytes = value; },
     async restart() { await app.close(); await start(); },
@@ -144,7 +148,7 @@ test('一路录像进度写入失败后可在下次进度恢复，其他路照�
   assert.equal(first.stopped, undefined);
 });
 
-test('录像和计划保存后返回成功并在下一轮恢复调度，写入失败仍返回错误', async t => {
+test('手动和滚动录像保存后返回成功并在下一轮恢复调度，写入失败仍返回错误', async t => {
   const f = await fixture(t);
   await f.create();
   await f.create({ ...camera, token: 'other' });
@@ -162,22 +166,14 @@ test('录像和计划保存后返回成功并在下一轮恢复调度，写入�
   assert.equal((await f.stop(other.id)).statusCode, 204);
   assert.deepEqual((await f.sessions()).map(({ id }) => id), [session.id]);
 
-  const created = await f.savePlan({ enabled: false });
-  assert.equal(created.statusCode, 201, created.body);
-  const plan = created.json();
-  const path = base + '/plans/' + plan.id;
-  const edited = await f.call('PUT', path, { ...plan, name: '编辑计划' });
-  assert.equal(edited.statusCode, 200, edited.body);
-  assert.equal(edited.json().name, '编辑计划');
-  const enabled = await f.call('PATCH', path, { enabled: true });
-  assert.equal(enabled.statusCode, 200, enabled.body);
-  assert.equal(enabled.json().enabled, true);
-  assert.equal((await f.call('DELETE', path)).statusCode, 204);
-  assert.deepEqual(await f.list('/plans'), []);
-  db.exec(`CREATE TRIGGER reject_plan BEFORE INSERT ON recording_records WHEN NEW.kind = 'plan'
-    BEGIN SELECT RAISE(FAIL, '计划不可写'); END`);
-  assert.equal((await f.savePlan()).statusCode, 500);
-  assert.deepEqual(await f.list('/plans'), []);
+  const rolling = await f.rolling();
+  assert.equal(rolling.statusCode, 200, rolling.body);
+  assert.equal((await f.sessions()).filter(item => item.kind === 'rolling').length, 1);
+  assert.equal((await f.rolling(false)).statusCode, 200);
+  db.exec(`CREATE TRIGGER reject_rolling BEFORE UPDATE OF rollingEnabled ON streams
+    BEGIN SELECT RAISE(FAIL, '录像开关不可写'); END`);
+  assert.equal((await f.rolling()).statusCode, 500);
+  assert.equal((await f.sessions()).filter(item => item.kind === 'rolling').length, 0);
   db.exec('DROP TRIGGER reject_schedule');
   await until(() => f.workers.length > 1);
   const worker = f.workers.at(-1);
@@ -185,14 +181,16 @@ test('录像和计划保存后返回成功并在下一轮恢复调度，写入�
   assert.deepEqual((await f.sessions()).map(({ id, status }) => [id, status]), [[session.id, 'recording']]);
 });
 
-test('计划录像中可以手动开始，停止手动录像后计划持续录像', async t => {
+test('滚动与手动录像并行，使用同一上游并独立分段和启停', async t => {
   const f = await fixture(t, { perSourceLimit: 2, totalLimit: 2 });
   await f.create();
   await f.create({ ...camera, token: 'other' });
-  await f.savePlan();
+  await f.rolling();
   f.workers[0].onProgress();
   const [planned] = await f.sessions();
-  assert.equal(planned.kind, 'scheduled');
+  assert.equal(planned.kind, 'rolling');
+  assert.equal(f.workers[0].segmentSeconds, 1800);
+  assert.equal(f.workers[1], undefined);
   assert.equal((await f.call('GET', '/api/streams/camera')).json().manualRecordingId, null);
   const response = await f.record();
   assert.equal(response.statusCode, 201);
@@ -209,66 +207,78 @@ test('计划录像中可以手动开始，停止手动录像后计划持续录�
   assert.equal(f.workers[1].stopped, true);
 });
 
-test('跨午夜计划按开始日执行，停止当次在重启后有效，下一周期恢复', async t => {
+test('升级停止旧计划并将旧尾段归入历史录像，第二次启动仍不调度计划', async t => {
   const f = await fixture(t);
   await f.create();
-  assert.equal((await f.savePlan()).statusCode, 201);
-  await f.record();
-  const initial = await f.sessions();
-  assert.deepEqual(initial.map(item => item.kind).sort(), ['manual', 'scheduled']);
-  const scheduled = initial.find(item => item.kind === 'scheduled');
-  f.time('2026-12-07T16:30:00Z');
-  assert.equal((await f.stop(scheduled.id)).statusCode, 204);
-  await f.restart();
-  assert.deepEqual((await f.sessions()).map(item => item.kind), ['manual']);
-  f.time('2026-12-14T15:30:00Z');
-  await until(async () => (await f.sessions()).some(item => item.kind === 'scheduled'));
-  assert.notEqual((await f.sessions()).find(item => item.kind === 'scheduled').id, scheduled.id);
-  f.time('2026-12-14T17:00:00Z');
-  await until(async () => (await f.sessions()).length === 1);
+  const db = new DatabaseSync(join(f.directory, 'app.db'));
+  const attemptId = 'old-scheduled-attempt';
+  const directory = join(f.directory, 'recordings', attemptId);
+  await mkdir(directory);
+  await writeFile(join(directory, '000000.mp4'), '历史视频');
+  const save = db.prepare('INSERT INTO recording_records VALUES (?, ?, ?)');
+  save.run('plan', 'old-plan', JSON.stringify({ id: 'old-plan', token: 'camera', enabled: true, days: [1], startTime: '23:00', endTime: '01:00' }));
+  save.run('session', 'old-session', JSON.stringify({ id: 'old-session', token: 'camera', kind: 'scheduled', planId: 'old-plan', status: 'recording' }));
+  save.run('attempt', attemptId, JSON.stringify({ id: attemptId, token: 'camera', sourceName: '一号摄像头', sessionId: 'old-session' }));
+  db.close();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.restart();
+    assert.deepEqual(await f.sessions(), []);
+    assert.equal(f.workers.length, 0);
+    assert.deepEqual((await f.list('/files?history=true')).map(item => [item.id, item.kind]), [[attemptId + '-000000', 'scheduled']]);
+    assert.equal((await f.call('GET', base + '/plans')).statusCode, 404);
+  }
 });
 
-test('计划等待空位，禁用并编辑计划后按新规则生效', async t => {
+test('滚动录像等待单路名额，重启保留开关并可从会话独立停录', async t => {
   const f = await fixture(t, { perSourceLimit: 1 });
   await f.create();
   const { id: manual } = (await f.record()).json();
-  const created = (await f.savePlan()).json();
-  assert.equal((await f.sessions()).find(item => item.kind === 'scheduled').status, 'waiting');
+  assert.equal((await f.rolling()).statusCode, 200);
+  assert.equal((await f.sessions()).find(item => item.kind === 'rolling').status, 'waiting');
   await f.stop(manual);
   await until(() => f.workers.length === 2);
-  let reply = await f.call('PUT', base + '/plans/' + created.id, { ...created, enabled: false });
-  assert.equal(reply.statusCode, 200, reply.body);
-  assert.equal((await f.sessions()).length, 0);
-  reply = await f.call('PUT', base + '/plans/' + created.id, { ...created, startTime: '22:00' });
-  assert.equal(reply.statusCode, 200, reply.body);
-  assert.equal((await f.sessions()).length, 1);
-  const plans = (await f.call('GET', base + '/plans')).json();
-  assert.equal(plans.timeZone, 'Asia/Shanghai');
-  assert.equal(plans.items[0].startTime, '22:00');
-  assert.equal((await f.call('DELETE', base + '/plans/' + created.id)).statusCode, 204);
-  assert.equal((await f.sessions()).length, 0);
+  const { id } = (await f.sessions())[0];
+  await f.restart();
+  assert.equal((await f.sessions())[0].id, id);
+  assert.equal((await f.stop(id)).statusCode, 204);
+  assert.equal((await f.call('GET', '/api/streams/camera')).json().rollingEnabled, false);
+  await f.restart();
+  assert.deepEqual(await f.sessions(), []);
 });
 
-test('旧列表只更新启用状态，保留另一位管理员保存的计划内容', async t => {
-  const f = await fixture(t);
+test('自动清理先按结束时间淘汰过期滚动录像，磁盘不足时清理最早可用片段', async t => {
+  let free = 1000;
+  const f = await fixture(t, { freeBytes: async () => free });
   await f.create();
-  await f.create({ ...camera, token: 'other' });
-  await f.savePlan();
-  const [editor] = await f.list('/plans');
-  const [oldList] = await f.list('/plans');
-  const path = base + '/plans/' + oldList.id;
-  const put = await f.call('PUT', path, { ...editor, token: 'other', name: '已编辑', days: [1, 2], startTime: '22:00', endTime: '02:00' });
-  assert.equal(put.statusCode, 200, put.body);
-  for (const body of [[], {}, { enabled: 'false' }, { enabled: null }, { enabled: 0 }, { enabled: false, name: '旧名称' }]) {
-    assert.equal((await f.call('PATCH', path, body)).statusCode, 400, JSON.stringify(body));
+  const db = new DatabaseSync(join(f.directory, 'app.db'));
+  const save = db.prepare('INSERT INTO recording_records VALUES (?, ?, ?)');
+  for (const [id, kind, linked, endedAt] of [
+    ['expired', 'rolling', true, '2026-12-06T15:30:00.000Z'],
+    ['oldest', 'rolling', true, '2026-12-06T16:00:00.000Z'],
+    ['latest', 'rolling', true, '2026-12-07T10:00:00.000Z'],
+    ['manual', 'manual', true, '2026-12-05T02:00:00.000Z'],
+    ['history', 'scheduled', false, '2026-12-05T02:00:00.000Z'],
+  ]) {
+    const path = join(f.directory, 'recordings', id);
+    await mkdir(path);
+    await writeFile(join(path, 'segment-000000.mp4'), '录像');
+    const file = { id, token: 'camera', kind, linked, attemptId: id, basename: 'segment-000000.mp4',
+      sourceName: '一号摄像头', name: id, createdAt: new Date(Date.parse(endedAt) - 1000).toISOString(),
+      endedAt, durationSeconds: 1, sizeBytes: 6 };
+    save.run('file', id, JSON.stringify(file));
   }
-  assert.deepEqual(await f.list('/plans'), [put.json()]);
-  const toggled = await f.call('PATCH', path, { enabled: !oldList.enabled });
-  assert.equal(toggled.statusCode, 200, toggled.body);
-  assert.deepEqual(toggled.json(), { ...put.json(), enabled: false });
-  assert.deepEqual(await f.list('/plans'), [toggled.json()]);
-  assert.deepEqual(await f.sessions(), []);
-  assert.equal((await f.call('PATCH', base + '/plans/missing', { enabled: true })).statusCode, 404);
+  db.close();
+  await until(async () => !(await f.list('/files')).some(item => item.id === 'expired'));
+  assert.deepEqual(new Set((await f.list('/files')).map(item => item.id)), new Set(['oldest', 'latest', 'manual', 'history']));
+  const absent = path => stat(join(f.directory, 'recordings', path)).then(() => false, () => true);
+  free = 0;
+  await f.rolling();
+  await until(async () => (await f.sessions())[0]?.status === 'paused');
+  assert.equal(await absent('oldest'), true);
+  assert.equal(await absent('latest'), true);
+  assert.deepEqual(new Set((await f.list('/files')).map(item => item.id)), new Set(['manual', 'history']));
+  free = 1000;
+  await until(() => f.workers.length === 1);
 });
 
 test('探测暂时失败时保留已停止的有效片段和待索引记录，重启后可重试', async t => {
@@ -339,7 +349,7 @@ test('一路目录读取失败时其他路仍停止并释放路数，恢复后�
   await f.create({ ...camera, token: 'third' });
   const manual = (await f.record()).json();
   await f.record('other');
-  await f.savePlan({ token: 'third' });
+  await f.rolling(true, ['third']);
   const [broken, healthy] = f.workers;
   const backup = broken.directory + '.saved';
   await writeFile(join(broken.directory, 'segment-000000.mp4'), '保留的分段');
@@ -456,28 +466,26 @@ test('录制已出帧但媒体进程未退出时，持续无视频也开始新�
   assert.equal((await f.sessions())[0].id, session.id);
 });
 
-test('源地址变更续录，禁用结束手动并暂停计划，删除源清理计划与会话', async t => {
+test('源地址变更续录，禁用结束手动并暂停滚动，删除源清理会话', async t => {
   const f = await fixture(t);
   await f.create();
   await f.record();
-  await f.savePlan();
+  await f.rolling();
   assert.equal(f.workers.length, 2);
   await f.call('PUT', '/api/streams/camera', { transport: 'udp' });
   await until(() => f.workers.length === 4);
   assert.notEqual(f.workers[0].url, f.workers[2].url);
   await f.call('PUT', '/api/streams/camera', { enabled: false });
-  const [scheduled] = await f.sessions();
-  assert.equal(scheduled.kind, 'scheduled');
-  assert.equal(scheduled.status, 'paused');
+  assert.deepEqual(await f.sessions(), []);
+  assert.equal((await f.call('GET', '/api/streams/camera')).json().rollingEnabled, true);
   assert.equal((await f.record()).statusCode, 403);
   await f.call('PUT', '/api/streams/camera', { enabled: true });
   await until(() => f.workers.length === 5);
-  await f.call('DELETE', '/api/streams/camera');
-  assert.deepEqual(await f.list('/plans'), []);
+  assert.equal((await f.remove()).statusCode, 204);
   assert.deepEqual(await f.sessions(), []);
 });
 
-test('已完成文件可筛选、改名、按字节回放、下载和删除，删除源后保留', async t => {
+test('已完成文件可筛选、改名、按字节回放、下载和删除', async t => {
   const f = await fixture(t);
   await f.create();
   const session = (await f.record()).json();
@@ -487,7 +495,6 @@ test('已完成文件可筛选、改名、按字节回放、下载和删除，�
   await writeFile(join(directory, '000001.mp4'), '损坏的片段');
   await until(async () => (await f.list('/files')).length === 1);
   await f.stop(session.id);
-  await f.call('DELETE', '/api/streams/camera');
   const files = await f.list('/files?q=一号&token=camera&page=1&pageSize=1');
   assert.equal(files.length, 1);
   const [file] = files;
@@ -541,18 +548,9 @@ test('包含孤立代理项的历史录像仍支持下载和范围 HEAD', async 
   }
 });
 
-test('计划与手动文件保留类型，按文件开始时间和类型组合筛选后分页', async t => {
+test('录像按来源、时间交集和文件类型查询后分页', async t => {
   const f = await fixture(t);
   await f.create();
-  const plan = (await f.savePlan()).json();
-  const manual = (await f.record()).json();
-  for (const worker of f.workers) await writeFile(join(worker.directory, '000000.mp4'), '媒体');
-  await f.stop(manual.id);
-  await f.call('DELETE', base + '/plans/' + plan.id);
-  await f.restart();
-  assert.equal((await f.list('/files?kind=manual'))[0].kind, 'manual');
-  assert.equal((await f.list('/files?kind=scheduled'))[0].kind, 'scheduled');
-
   const db = new DatabaseSync(join(f.directory, 'app.db'));
   try {
     const save = db.prepare("INSERT INTO recording_records VALUES ('file', ?, ?)");
@@ -563,18 +561,18 @@ test('计划与手动文件保留类型，按文件开始时间和类型组合�
       { id: 'to', kind: 'scheduled', createdAt: '2026-01-02T03:05:00.000Z' },
       { id: 'manual', kind: 'manual', createdAt: '2026-01-02T03:02:00.000Z' },
       { id: 'legacy', createdAt: '2026-01-02T03:03:00.000Z' },
-    ]) save.run(record.id, JSON.stringify({ ...record, token: 'camera', name: '跨日测试', sourceName: '一号摄像头' }));
+    ]) save.run(record.id, JSON.stringify({ ...record, token: 'camera', name: '跨日测试', sourceName: '一号摄像头', durationSeconds: 1 }));
   } finally { db.close(); }
   const time = 'from=2026-01-02T11%3A00%3A00%2B08%3A00&to=2026-01-02T03%3A05%3A00Z';
   const filtered = await f.call('GET', base + '/files?kind=scheduled&token=camera&q=跨日&pageSize=1&page=2&' + time);
   assert.equal(filtered.statusCode, 200, filtered.body);
-  assert.equal(filtered.json().total, 2);
+  assert.equal(filtered.json().total, 3);
   assert.deepEqual(filtered.json().items.map(item => item.id), ['from']);
   assert.deepEqual((await f.list('/files?token=camera&' + time)).map(item => [item.id, item.kind]), [
-    ['next', 'scheduled'], ['legacy', null], ['manual', 'manual'], ['from', 'scheduled'],
+    ['next', 'scheduled'], ['legacy', null], ['manual', 'manual'], ['from', 'scheduled'], ['before', 'scheduled'],
   ]);
   assert.deepEqual((await f.list('/files?kind=manual&q=跨日&to=2026-01-02T03:05:00Z')).map(item => item.id), ['manual']);
-  assert.deepEqual((await f.list('/files?kind=scheduled&q=跨日&from=2026-01-02T03:05:00Z')).map(item => item.id), ['to']);
+  assert.deepEqual((await f.list('/files?kind=scheduled&q=跨日&from=2026-01-02T03:05:00Z')).map(item => item.id), ['to', 'next']);
   for (const filter of ['kind=other', 'from=bad', 'from=2026-02-30T00:00:00Z', 'to=2026-01-02T00:00:00', 'from=2026-01-02T04:00:00Z&to=2026-01-02T03:00:00Z']) {
     assert.equal((await f.call('GET', base + '/files?' + filter)).statusCode, 400, filter);
   }
@@ -623,7 +621,7 @@ test('录像管理路由支持直接访问，校验不存在的资源和不合�
     assert.equal((await app.inject(url)).body, '<html>Baidi</html>');
   }
   assert.equal((await app.inject({ method: 'POST', url: base + '/sessions', payload: { token: 'missing' } })).statusCode, 404);
-  assert.equal((await app.inject({ method: 'POST', url: base + '/plans', payload: { name: '缺少时间' } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: base + '/plans', payload: { name: '缺少时间' } })).statusCode, 404);
   assert.equal((await app.inject(base + '/files?pageSize=101')).statusCode, 400);
 });
 
@@ -657,14 +655,14 @@ test('系统设置独立返回默认值，保存后立即生效并在重启后�
   assert.equal(before.defaults.perSourceLimit, 4);
   assert.equal(before.values.perSourceLimit, 3);
   assert.equal((await f.call('PATCH', '/api/settings', { timeZone: 'invalid', totalLimit: 2 })).statusCode, 400);
-  assert.equal((await f.call('GET', '/api/settings')).json().values.totalLimit, 16);
+  assert.equal((await f.call('GET', '/api/settings')).json().values.totalLimit, 0);
   for (const body of [{ publicUrl: 'https://host/path' }, { minFreeBytes: -1 }, { timeZone: 9 }, { unexpected: true }]) {
     assert.equal((await f.call('PATCH', '/api/settings', body)).statusCode, 400);
   }
   const updated = await f.call('PATCH', '/api/settings', { publicUrl: 'https://video.example', timeZone: 'UTC', totalLimit: 1, segmentSeconds: 15 });
   assert.equal(updated.statusCode, 200, updated.body);
   assert.equal((await f.call('GET', '/api/system/status')).json().publicUrl, 'https://video.example');
-  assert.equal((await f.call('GET', '/api/recordings/plans')).json().timeZone, 'UTC');
+  assert.equal((await f.call('GET', '/api/recordings/files?date=2026-12-07')).json().timeZone, 'UTC');
   await f.create();
   assert.equal((await f.record()).statusCode, 201);
   assert.equal((await f.record()).statusCode, 409);
@@ -676,39 +674,63 @@ test('系统设置独立返回默认值，保存后立即生效并在重启后�
   assert.deepEqual((await f.call('GET', '/api/settings')).json().values, reset.json().defaults);
 });
 
-test('批量创建录像计划会校验全部视频源并为每个去重后的源保存独立计划', async t => {
+test('批量启停滚动录像先验证全部视频源并在写入失败时回滚', async t => {
   const f = await fixture(t);
   await f.create();
   await f.create({ ...camera, token: 'other' });
-  const route = base + '/plans/batch';
-  const plan = { name: '夜班', enabled: true, days: [1], startTime: '23:00', endTime: '01:00' };
-
   for (const tokens of [[], ['camera', 'invalid/token'], 'camera']) {
-    assert.equal((await f.call('POST', route, { ...plan, tokens })).statusCode, 400);
+    assert.equal((await f.rolling(true, tokens)).statusCode, 400);
   }
-  assert.equal((await f.call('POST', route, { ...plan, tokens: ['camera', 'missing'] })).statusCode, 404);
-  assert.deepEqual(await f.list('/plans'), []);
-
+  assert.equal((await f.rolling(true, ['camera', 'missing'])).statusCode, 404);
+  assert.deepEqual(await f.sessions(), []);
   const db = new DatabaseSync(join(f.directory, 'app.db'));
   try {
-    db.exec(`CREATE TRIGGER fail_batch BEFORE INSERT ON recording_records
-      WHEN NEW.kind = 'plan' AND json_extract(NEW.body, '$.token') = 'other'
+    db.exec(`CREATE TRIGGER fail_batch BEFORE UPDATE OF rollingEnabled ON streams WHEN NEW.token = 'other'
       BEGIN SELECT RAISE(ABORT, '保存失败'); END`);
-    assert.equal((await f.call('POST', route, { ...plan, tokens: ['camera', 'other'] })).statusCode, 500);
-    assert.deepEqual(await f.list('/plans'), []);
+    assert.equal((await f.rolling(true, ['camera', 'other'])).statusCode, 500);
+    assert.deepEqual(await f.sessions(), []);
   } finally {
-    db.exec('DROP TRIGGER IF EXISTS fail_batch');
+    db.exec('DROP TRIGGER fail_batch');
     db.close();
   }
+  const result = await f.rolling(true, ['camera', 'other', 'camera']);
+  assert.equal(result.statusCode, 200, result.body);
+  assert.deepEqual(result.json().items, ['camera', 'other']);
+  assert.equal((await f.sessions()).length, 2);
+  assert.equal((await f.rolling(false, ['camera', 'other'])).statusCode, 200);
+  assert.deepEqual(await f.sessions(), []);
+});
 
-  const created = await f.call('POST', route, { ...plan, tokens: ['camera', 'other', 'camera'] });
-  assert.equal(created.statusCode, 201, created.body);
-  const { items } = created.json();
-  assert.deepEqual(items.map(({ id, ...item }) => item), [
-    { ...plan, token: 'camera' }, { ...plan, token: 'other' },
-  ]);
-  assert.equal(new Set(items.map(item => item.id)).size, 2);
-  assert.deepEqual((await f.sessions()).map(item => item.token).sort(), ['camera', 'other']);
+test('删除源仅清理新版录像和未索引尾段，故障后恢复并拒绝旧确认', async t => {
+  const f = await fixture(t);
+  await f.create();
+  const path = '/api/streams/camera';
+  const db = new DatabaseSync(join(f.directory, 'app.db'));
+  const legacy = { id: 'legacy', attemptId: 'legacy', basename: '000000.mp4', token: 'camera',
+    createdAt: '2026-01-01T00:00:00.000Z', durationSeconds: 2, sizeBytes: 6, name: '旧录像', sourceName: '旧源' };
+  db.prepare("INSERT INTO recording_records VALUES ('file','legacy',?)").run(JSON.stringify(legacy));
+  await mkdir(join(f.directory, 'recordings', 'legacy'));
+  await writeFile(join(f.directory, 'recordings', 'legacy', '000000.mp4'), 'legacy');
+  await f.rolling();
+  await f.record();
+  for (const worker of f.workers) await writeFile(join(worker.directory, '000000.mp4'), 'new');
+  const preview = await f.call('GET', path + '/deletion');
+  assert.equal(preview.statusCode, 200);
+  const { confirmation, count } = preview.json();
+  assert.equal(count, 0);
+  assert.equal((await f.call('DELETE', path)).statusCode, 409);
+  assert.equal((await f.sessions()).length, 2);
+  db.exec(`CREATE TRIGGER fail_clear BEFORE DELETE ON recording_records WHEN OLD.kind='attempt'
+    BEGIN SELECT RAISE(ABORT, '清理失败'); END`);
+  assert.equal((await f.call('DELETE', path, { confirmation })).statusCode, 500);
+  assert.equal((await f.call('GET', path)).json().deleting, true);
+  assert.equal((await f.create()).statusCode, 409);
+  db.exec('DROP TRIGGER fail_clear');
+  db.close();
   await f.restart();
-  assert.deepEqual((await f.list('/plans')).sort((a, b) => a.token.localeCompare(b.token)), items);
+  assert.equal((await f.call('GET', path)).statusCode, 404);
+  assert.equal((await f.call('GET', base + '/files/legacy/content')).body, 'legacy');
+  assert.equal((await f.create()).statusCode, 201);
+  assert.equal((await f.call('DELETE', path, { confirmation })).statusCode, 409);
+  assert.equal((await f.call('GET', path)).statusCode, 200);
 });

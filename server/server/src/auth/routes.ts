@@ -5,7 +5,7 @@ import { LOGIN_CSS, LOGIN_HTML, LOGIN_JS } from './login-page.js';
 import { checkLogin, recordFailure, recordSuccess } from './rate-limit.js';
 
 export type AuthConfig = { mode: 'local' } | { mode: 'server'; stateFile: string; secretFile?: string };
-const pages = new Set(['/', '/index.html', '/streams', '/nodes', '/integrations']);
+const pages = new Set(['/', '/index.html', '/streams', '/nodes', '/integrations', '/recordings', '/settings/edges', '/streams/:id']);
 const publicPaths = new Set(['/api/health', '/player.html', '/assets/:file']);
 /** 返回管理会话缺失错误。 */
 const denied = () => new ApiError(401, 'AUTHENTICATION_REQUIRED', '请先登录');
@@ -71,7 +71,8 @@ export function registerAuth(app: FastifyInstance, config: AuthConfig, base: str
   if (auth) loginRoutes(app, auth, base, origin);
 
   /** 提供预览会话的所有者标识。 */
-  function adminSession(request: FastifyRequest) {
+  function adminSession(request: FastifyRequest, checkWrite = false) {
+    if (checkWrite && !['GET', 'HEAD'].includes(request.method)) checkOrigin(request, origin);
     if (!auth) return 'local';
     const session = auth.session(request.headers.cookie);
     if (!session) throw denied();
@@ -82,7 +83,7 @@ export function registerAuth(app: FastifyInstance, config: AuthConfig, base: str
     if (!auth) checkLocal(request);
     reply.header('X-Content-Type-Options', 'nosniff');
     const route = request.routeOptions.url;
-    if (!route || publicPaths.has(route) || route.startsWith('/api/live/') || route.startsWith('/api/push/streams/') || route.startsWith('/api/push/snapshots/')) return;
+    if (!route || publicPaths.has(route) || route.startsWith('/api/live/') || route.startsWith('/api/playback/') || route.startsWith('/api/push/recordings/') || route === '/recording-player.html' || route.startsWith('/api/push/streams/') || route.startsWith('/api/push/snapshots/')) return;
     if (auth && ['/_login.css', '/_login.js', '/api/auth/login'].includes(route)) return;
     if (auth && route === '/login') return;
     if (auth && pages.has(route)) {

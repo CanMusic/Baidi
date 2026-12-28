@@ -8,6 +8,7 @@ export interface RecordingSettings {
   minFreeBytes?: number;
   perSourceLimit?: number;
   totalLimit?: number;
+  retentionDays?: number;
   intervalMs?: number;
   retryMs?: number;
   now?: () => Date;

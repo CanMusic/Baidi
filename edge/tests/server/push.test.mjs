@@ -62,7 +62,8 @@ test('发布清单拒绝过期版本并兼容旧客户端', async t => {
   assert.equal(legacy.statusCode, 200, legacy.body);
   assert.deepEqual(legacy.json().items.filter(item => item.exported).map(item => item.token), ['east']);
   assert.notEqual(legacy.json().version, updated.json().version);
-  assert.equal((await call('DELETE', '/api/streams/east')).statusCode, 204);
+  const { confirmation } = (await call('GET', '/api/streams/east/deletion')).json();
+  assert.equal((await call('DELETE', '/api/streams/east', { confirmation })).statusCode, 204);
   const afterDeletion = await call('PUT', exportsPath, { sources: ['east'], version: legacy.json().version });
   assert.equal(afterDeletion.statusCode, 409);
   assert.equal(afterDeletion.json().error.code, 'PUSH_EXPORTS_CONFLICT');
@@ -179,7 +180,8 @@ exec sleep 30
   const original = process.env.PATH;
   process.env.PATH = dir + ':' + original;
   t.after(() => { process.env.PATH = original; });
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient: (info, accept) =>
+    info.req.url.endsWith('/v2') ? accept(false, 404) : accept(true) });
   await once(server, 'listening');
   const messages = [];
   const connections = [];
@@ -330,15 +332,21 @@ test('服务重启后自动连接并上报一百路长名称视频源，保留�
   const favorite = sources.at(-1).id;
   streams.setFavorite(favorite, true);
   store.save(settings, store.read());
-  store.setExports(sources.map(source => source.id), undefined, token => streams.require(token));
+  store.setExports(sources.map(source => source.id), undefined, grant => streams.require(grant.token));
   streams.close();
   store.close();
   const received = [];
   server.on('connection', socket => socket.on('message', data => received.push(JSON.parse(data.toString()))));
   const call = await fixture(t, filename);
   const manifest = await wait(() => received.shift());
-  assert.equal(manifest.type, 'sources');
-  assert.deepEqual(manifest.sources, sources.sort((a, b) => a.id < b.id ? -1 : 1));
+  assert.equal(manifest.type, 'sources.v2');
+  assert.equal(manifest.part, 0);
+  assert.equal(manifest.final, false);
+  const last = await wait(() => received.shift());
+  assert.equal(last.revision, manifest.revision);
+  assert.equal(last.part, 1);
+  assert.equal(last.final, true);
+  assert.deepEqual([...manifest.sources, ...last.sources].map(({ id, name }) => ({ id, name })), sources.sort((a, b) => a.id < b.id ? -1 : 1));
   assert.deepEqual((await call('GET', configPath)).json().active, []);
   const list = (await call('GET', '/api/streams')).json();
   assert.equal(list.total, 100);

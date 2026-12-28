@@ -1,4 +1,4 @@
-import { Faults } from '../../edge/server/dist/core/logger.js';
+import { Faults } from '../server/dist/core/logger.js';
 import { spawn } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -164,7 +164,7 @@ async function main() {
     return await supervise({
       startEngine: () => spawn('go2rtc', ['-config', join(config, 'streams.yaml'), '-config', '/opt/baidi/deploy/go2rtc.yaml'], engineOptions),
       startApp: () => spawn(process.execPath, [
-        '/opt/baidi/edge/server/dist/index.js', '--container',
+        '/opt/baidi/server/dist/index.js', '--container',
       ], options),
       signal: shutdown.signal,
     });

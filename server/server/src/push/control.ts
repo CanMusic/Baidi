@@ -6,15 +6,21 @@ import type { Source } from './store.js';
 type Status = { sourceId: string; streamId: string; state: 'running' | 'error'; code?: string };
 
 /** 校验节点提交的视频源清单并拒绝重复标识。 */
-function manifest(input: unknown): Source[] {
+function manifest(input: unknown, version: number): Source[] {
   if (!Array.isArray(input)) throw new Error('无效的源清单');
   const seen = new Set<string>();
   return input.map(/** 逐项校验节点清单，拒绝重复标识。 */ item => {
-    const { id, name } = jsonObject(item);
+    const { id, name, live, playback, enabled, playbackVersion, camera, media } = jsonObject(item);
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || seen.has(id) ||
         typeof name !== 'string' || !name.trim() || name.length > 100) throw new Error('无效或重复的视频源');
     seen.add(id);
-    return { id, name: name.trim() };
+    if (version === 1) return { id, name: name.trim() };
+    if (typeof live !== 'boolean' || typeof playback !== 'boolean' || typeof enabled !== 'boolean' || (!live && !playback) ||
+        typeof playbackVersion !== 'string' || (playback && !/^[a-f0-9-]{36}$/.test(playbackVersion)) ||
+        (!playback && playbackVersion !== '') ||
+        typeof camera !== 'string' || !['unknown', 'online', 'offline', 'disabled'].includes(camera) ||
+        typeof media !== 'string' || !['idle', 'pulling', 'unavailable', 'disabled'].includes(media)) throw new Error('无效的源授权');
+    return { id, name: name.trim(), live, playback, enabled, playbackVersion, camera, media };
   });
 }
 
@@ -28,6 +34,8 @@ export class Peer {
     publish: (sources: Source[]) => void,
     status: (message: Status) => void,
     disconnected: (reason: string) => void,
+    readonly version = 1,
+    recordings?: (message: Record<string, unknown>) => void,
   ) {
     const timer = setInterval(/** 轮询节点存活状态和握手进度。 */ () => {
       if (!this.alive || !this.ready) socket.terminate();
@@ -43,14 +51,32 @@ export class Peer {
       clearInterval(timer);
       disconnected(reason ?? String(code));
     });
+    let snapshot: { revision: string; part: number; sources: Map<string, Source> } | undefined;
     socket.on('message', /** 按消息类型处理清单和任务状态。 */ (data: RawData, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return;
       try {
         if (binary) throw new Error('控制消息须使用文本');
         const msg = jsonObject(JSON.parse(data.toString()));
-        if (msg.type === 'sources') {
-          publish(manifest(msg.sources));
+        if (version === 1 && msg.type === 'sources') {
+          publish(manifest(msg.sources, version));
           this.ready = true;
+        } else if (version === 2 && msg.type === 'sources.v2') {
+          const { revision, part, final, sources } = msg;
+          if (typeof revision !== 'string' || !/^[a-f0-9-]{36}$/.test(revision) || typeof final !== 'boolean' ||
+              !Array.isArray(sources) || sources.length > 64) throw new Error('无效的分批清单');
+          if (part === 0) snapshot = { revision, part: 0, sources: new Map() };
+          if (!snapshot || revision !== snapshot.revision || part !== snapshot.part++) throw new Error('清单顺序无效');
+          for (const source of manifest(sources, version)) {
+            if (snapshot.sources.has(source.id) || snapshot.sources.size >= 10000) throw new Error('清单容量或源标识无效');
+            snapshot.sources.set(source.id, source);
+          }
+          if (final) {
+            publish([...snapshot.sources.values()]);
+            snapshot = undefined;
+            this.ready = true;
+          }
+        } else if (version === 2 && this.ready && typeof msg.type === 'string' && /^recordings\.(listed|opened|error)$/.test(msg.type)) {
+          recordings?.(msg);
         } else if (this.ready && msg.type === 'status' &&
             typeof msg.sourceId === 'string' && typeof msg.streamId === 'string' &&
             (msg.state === 'running' || msg.state === 'error')) {

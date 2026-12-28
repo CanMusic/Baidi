@@ -18,3 +18,19 @@ Edge 主动连接 `/api/push/streams/control`，握手请求头为 `X-WebRTSP-No
 ## 媒体上传
 
 FFmpeg 向同一基础地址下的 `/api/push/streams/{streamId}/{file}` 发送 PUT。请求头为 `Authorization: Bearer <uploadToken>`。请求体直接使用文件字节。文件包括 `init.mp4`、数字序号命名的 `.m4s` 分片和 `index.m3u8`。采用 H.264 和可选 AAC，目标时长 2 秒，列表最多 6 段。先上传初始化段和分片，再发布引用它们的清单。旧任务的上传权限随任务结束失效。
+
+# 推流协议 v2
+
+Edge 优先连接 `/api/push/streams/control/v2`。认证请求头沿用 v1。Cloud 未提供 v2 时，Edge 仅在明确收到 404 后回退到 v1。认证失败不会降级。
+
+## 权限清单
+
+Edge 发送 `sources.v2` 分批完整清单。单批最多 64 项，每次清单使用 UUID `revision` 和从 0 开始的 `part`，最后一批将 `final` 设为 `true`。源元素包含 `enabled`、`live`、`playback`、`playbackVersion`、`camera` 和 `media` 字段。`live` 和 `playback` 独立控制直播与录像回放。
+
+## 录像控制消息
+
+Cloud 发送 `recordings.list` 查询文件，发送 `recordings.read` 请求指定文件和 Range。Edge 返回 `recordings.listed`、`recordings.opened` 或 `recordings.error`。Cloud 收到 `recordings.opened` 后发送 `recordings.accept`，Edge 才开始回传文件块。
+
+Edge 通过配置的 Cloud 地址向 `/api/push/recordings/{requestId}/{offset}` PUT 文件块。每块最多 1 MiB，上传凭据绑定节点连接、Token、文件和允许的下一偏移。Cloud 逐块写入浏览器响应后才确认下一块。重复、越界、迟到和撤权块都会被拒绝。
+
+播放器持续使用文件时发送 `recordings.keep`，切换或结束时发送 `recordings.release`。Edge 维护文件占用，自动清理跳过正在使用的文件。

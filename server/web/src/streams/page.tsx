@@ -35,6 +35,9 @@ function streamColumns(onPlay: (id: string) => void): Col<Stream>[] {
         {row.connected ? 'Online' : row.reconnecting ? 'Reconnecting' : 'Offline'}
       </StatusMark>,
     },
+    { key: 'camera', title: 'Camera', render: row => <StatusMark tone={row.camera === 'online' ? 'active' : 'neutral'}>
+      {row.camera === 'online' ? 'Online' : row.camera === 'offline' ? 'Offline' : row.camera === 'disabled' ? 'Disabled' : 'Unknown'}
+    </StatusMark> },
     {
       key: 'status', title: 'Stream status',
       /** 按现有Play规则展示可用性。 */

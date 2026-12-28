@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger } from 'fastify';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -17,12 +17,16 @@ export interface Stream {
   enabled: boolean;
   transport: Transport;
   pullMode: PullMode;
+  rollingEnabled: boolean;
+  mediaFile?: string;
+  generation: string;
+  deleting?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-type StreamRow = Omit<Stream, 'enabled'> & { enabled: number };
-type Change = Partial<Pick<Stream, 'token' | 'name' | 'rtspUrl' | 'enabled' | 'transport' | 'pullMode'>>;
+type StreamRow = Omit<Stream, 'enabled' | 'rollingEnabled' | 'deleting'> & { enabled: number; rollingEnabled: number; deleting: number };
+type Change = Partial<Pick<Stream, 'token' | 'name' | 'rtspUrl' | 'enabled' | 'transport' | 'pullMode' | 'rollingEnabled'>>;
 export interface OnvifSource {
   identity: string;
   profile: string;
@@ -40,7 +44,8 @@ export class StreamStore {
     if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
     this.db = openDatabase(filename, /** 准备视频源表及地址检索函数。 */ db => {
       db.function('address_prefix', { deterministic: true }, /** 从连接地址提取检索前缀。 */ value => {
-        const url = new URL(String(value));
+        const url = URL.parse(String(value));
+        if (!url) return '';
         return url.protocol + '//' + url.host + url.pathname;
       });
       db.function('rtsp_identity', { deterministic: true }, value => rtspIdentity(String(value)));
@@ -54,6 +59,10 @@ export class StreamStore {
         enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
         transport TEXT NOT NULL CHECK(transport IN ('tcp', 'udp')),
         pullMode TEXT NOT NULL DEFAULT 'on-demand' CHECK(pullMode IN ('on-demand', 'always')),
+        rollingEnabled INTEGER NOT NULL DEFAULT 0 CHECK(rollingEnabled IN (0, 1)),
+        mediaFile TEXT,
+        generation TEXT NOT NULL,
+        deleting INTEGER NOT NULL DEFAULT 0,
         createdAt TEXT NOT NULL,
         updatedAt TEXT NOT NULL
       );
@@ -70,6 +79,22 @@ export class StreamStore {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('streams') WHERE name = 'pullMode'").get()) {
         db.exec("ALTER TABLE streams ADD COLUMN pullMode TEXT NOT NULL DEFAULT 'on-demand' CHECK(pullMode IN ('on-demand', 'always'))");
         logger?.info({ event: 'database.migrated', table: 'streams', column: 'pullMode' }, 'Added pull mode to existing stream records');
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('streams') WHERE name = 'rollingEnabled'").get()) {
+        db.exec("ALTER TABLE streams ADD COLUMN rollingEnabled INTEGER NOT NULL DEFAULT 0 CHECK(rollingEnabled IN (0, 1))");
+        logger?.info({ event: 'database.migrated', table: 'streams', column: 'rollingEnabled' }, 'Added rolling recording switch to existing stream records');
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('streams') WHERE name = 'mediaFile'").get()) {
+        db.exec('ALTER TABLE streams ADD COLUMN mediaFile TEXT');
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('streams') WHERE name = 'generation'").get()) {
+        db.exec(`
+          BEGIN IMMEDIATE;
+          ALTER TABLE streams ADD COLUMN generation TEXT NOT NULL DEFAULT '';
+          ALTER TABLE streams ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0;
+          UPDATE streams SET generation=lower(hex(randomblob(16)));
+          COMMIT;
+        `);
       }
     });
   }
@@ -105,23 +130,24 @@ export class StreamStore {
   }
 
   /** 查找视频源，缺失时返回资源不存在错误。 */
-  require(token: string) {
+  require(token: string, includeDeleting = false) {
     const stream = this.get(token);
     if (!stream) throw new ApiError(404, 'STREAM_NOT_FOUND', 'Stream not found.');
+    if (stream.deleting && !includeDeleting) throw new ApiError(409, 'STREAM_DELETING', 'This stream is being deleted.');
     return stream;
   }
 
   /** 创建视频源记录。 */
-  create(input: unknown) {
-    const { token, name, rtspUrl, enabled = true, transport = 'tcp', pullMode = 'on-demand' } = validateChange(input, this.allowedNetworks);
-    if (token === undefined || name === undefined || rtspUrl === undefined) {
+  create(input: unknown, mediaFile?: string) {
+    const { token, name, rtspUrl, enabled = true, transport = 'tcp', pullMode = 'on-demand', rollingEnabled = false } = validateChange(input, this.allowedNetworks);
+    if (token === undefined || name === undefined || (!mediaFile && rtspUrl === undefined) || (mediaFile && rtspUrl !== undefined)) {
       throw invalid('Enter a token, name, and RTSP URL.');
     }
     if (this.get(token)) throw new ApiError(409, 'TOKEN_EXISTS', 'This token is already in use.');
     const now = new Date().toISOString();
-    const stream = { token, name, rtspUrl, enabled, transport, pullMode, createdAt: now, updatedAt: now };
-    this.db.prepare('INSERT INTO streams (token, name, rtspUrl, enabled, transport, pullMode, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-      token, name, rtspUrl, Number(enabled), transport, pullMode, now, now,
+    const stream = { token, name, rtspUrl: rtspUrl ?? '', enabled, transport, pullMode, rollingEnabled, mediaFile, generation: randomUUID(), createdAt: now, updatedAt: now };
+    this.db.prepare('INSERT INTO streams (token, name, rtspUrl, enabled, transport, pullMode, rollingEnabled, mediaFile, generation, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      token, name, stream.rtspUrl, Number(enabled), transport, pullMode, Number(rollingEnabled), mediaFile ?? null, stream.generation, now, now,
     );
     return stream;
   }
@@ -150,7 +176,7 @@ export class StreamStore {
   /** 检查是否存在手动登记的视频源。 */
   hasManualSources() {
     return Boolean(this.db.prepare(`
-      SELECT 1 FROM streams WHERE token NOT IN (SELECT token FROM onvif_sources) LIMIT 1
+      SELECT 1 FROM streams WHERE mediaFile IS NULL AND token NOT IN (SELECT token FROM onvif_sources) LIMIT 1
     `).get());
   }
 
@@ -160,7 +186,7 @@ export class StreamStore {
       .get(source.identity, source.profile)?.token as string | undefined;
     if (match || !rtspUrl) return match;
     return this.db.prepare(`
-      SELECT token FROM streams WHERE token NOT IN (SELECT token FROM onvif_sources)
+      SELECT token FROM streams WHERE mediaFile IS NULL AND token NOT IN (SELECT token FROM onvif_sources)
       AND rtsp_identity(rtspUrl) = ? ORDER BY createdAt, token LIMIT 1
     `).get(rtspIdentity(rtspUrl))?.token as string | undefined;
   }
@@ -168,7 +194,7 @@ export class StreamStore {
   /** 检查连接地址是否与已有视频源重复。 */
   ensureNewRtsp(rtspUrl: string) {
     const token = this.db.prepare(`
-      SELECT token FROM streams WHERE rtsp_identity(rtspUrl) = ? ORDER BY createdAt, token LIMIT 1
+      SELECT token FROM streams WHERE mediaFile IS NULL AND rtsp_identity(rtspUrl) = ? ORDER BY createdAt, token LIMIT 1
     `).get(rtspIdentity(rtspUrl))?.token as string | undefined;
     if (token) throw new ApiError(409, 'ONVIF_DUPLICATE', 'This profile was already added to stream ' + token);
   }
@@ -181,14 +207,16 @@ export class StreamStore {
 
   /** 更新指定视频源的字段。 */
   update(current: Stream, input: unknown) {
+    if (current.deleting) throw new ApiError(409, 'STREAM_DELETING', 'This stream is being deleted.');
     const change = validateChange(input, this.allowedNetworks);
     if (change.token !== undefined && change.token !== current.token) {
       throw invalid('Tokens cannot be changed after creation.');
     }
+    if (current.mediaFile && (change.rtspUrl !== undefined || change.transport !== undefined)) throw invalid('MP4 streams do not accept RTSP settings.');
     const next = { ...current, ...change, updatedAt: new Date().toISOString() };
     /** 更新指定视频源的字段。 */
-    const update = () => this.db.prepare('UPDATE streams SET name=?, rtspUrl=?, enabled=?, transport=?, pullMode=?, updatedAt=? WHERE token=?')
-      .run(next.name, next.rtspUrl, Number(next.enabled), next.transport, next.pullMode, next.updatedAt, next.token);
+    const update = () => this.db.prepare('UPDATE streams SET name=?, rtspUrl=?, enabled=?, transport=?, pullMode=?, rollingEnabled=?, updatedAt=? WHERE token=?')
+      .run(next.name, next.rtspUrl, Number(next.enabled), next.transport, next.pullMode, Number(next.rollingEnabled), next.updatedAt, next.token);
     if (rtspIdentity(next.rtspUrl) === rtspIdentity(current.rtspUrl)) {
       update();
       return next;
@@ -203,6 +231,52 @@ export class StreamStore {
       throw error;
     }
     return next;
+  }
+
+  /** 原子应用一批录像开关。 */
+  setRolling(tokens: string[], enabled: boolean) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const update = this.db.prepare('UPDATE streams SET rollingEnabled=?, updatedAt=? WHERE token=?');
+      const now = new Date().toISOString();
+      for (const token of tokens) {
+        this.require(token);
+        update.run(Number(enabled), now, token);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** 仅在原文件版本仍生效时切换媒体引用。 */
+  replaceMedia(current: Stream, file: string) {
+    const changed = this.db.prepare('UPDATE streams SET mediaFile=?, updatedAt=? WHERE token=? AND mediaFile=? AND deleting=0 AND generation=?')
+      .run(file, new Date().toISOString(), current.token, current.mediaFile ?? '', current.generation);
+    if (!changed.changes) throw new ApiError(409, 'STREAM_CHANGED', 'The MP4 stream has changed.');
+    return this.require(current.token);
+  }
+
+  /** 标记删除并在同一事务内撤销该源的全部发布权限。 */
+  markDeleting(token: string, generation: unknown) {
+    const stream = this.require(token, true);
+    if (generation !== stream.generation) {
+      throw new ApiError(409, 'DELETE_CONFIRMATION_REQUIRED', 'Confirm deletion using the current stream details.');
+    }
+    if (stream.deleting) return stream;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('UPDATE streams SET deleting=1, enabled=0 WHERE token=? AND generation=?').run(token, stream.generation);
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='push_target_exports' AND type='table'").get()) {
+        this.db.prepare('DELETE FROM push_target_exports WHERE token=?').run(token);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.require(token, true);
   }
 
   /** 删除指定视频源及关联数据。 */
@@ -235,8 +309,8 @@ export function pagination(query: unknown) {
 }
 
 /** 按视频源标识和连接参数生成引擎注册名。 */
-export function engineName(stream: Pick<Stream, 'token' | 'rtspUrl' | 'transport'>) {
-  const key = JSON.stringify([stream.token, stream.rtspUrl, stream.transport]);
+export function engineName(stream: Pick<Stream, 'token' | 'rtspUrl' | 'transport' | 'mediaFile'>) {
+  const key = JSON.stringify(stream.mediaFile ? [stream.token, stream.mediaFile] : [stream.token, stream.rtspUrl, stream.transport]);
   return 'webrtsp_' + createHash('sha256').update(key).digest('hex').slice(0, 32);
 }
 
@@ -273,6 +347,10 @@ function validateChange(input: unknown, allowedNetworks: string[] = []): Change 
       case 'pullMode':
         if (value !== 'on-demand' && value !== 'always') throw invalid('Pull mode must be On demand or Always on.');
         change.pullMode = value;
+        break;
+      case 'rollingEnabled':
+        if (typeof value !== 'boolean') throw invalid('Rolling recording status must be a Boolean.');
+        change.rollingEnabled = value;
         break;
       default:
         throw invalid('The request contains unknown fields.');
@@ -340,5 +418,5 @@ function invalid(message: string) {
 
 /** 将数据库记录转换为视频源对象。 */
 function asStream(row: StreamRow): Stream {
-  return { ...row, enabled: row.enabled === 1 };
+  return { ...row, enabled: row.enabled === 1, rollingEnabled: row.rollingEnabled === 1, mediaFile: row.mediaFile ?? undefined, deleting: row.deleting === 1 };
 }

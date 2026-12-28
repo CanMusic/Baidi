@@ -31,7 +31,7 @@ export class Engine {
 
   /** 校验引擎地址并绑定本地视频源仓库。 */
   constructor(address: string, private readonly store: StreamStore, private readonly logger: FastifyBaseLogger,
-    private readonly parallelRtspProbes = false) {
+    private readonly parallelRtspProbes = false, private readonly mediaDirectory?: string) {
     this.monitor = new StreamMonitor(logger);
     this.client = new EngineClient(address);
   }
@@ -262,7 +262,7 @@ export class Engine {
   }
 
   /** 注册临时视频源并验证能否解码出首帧。 */
-  async verifyVideo(source: Pick<Stream, 'transport' | 'rtspUrl'>, internalRtspUrl: string, signal: AbortSignal,
+  async verifyVideo(source: Pick<Stream, 'transport' | 'rtspUrl' | 'mediaFile'>, internalRtspUrl: string, signal: AbortSignal,
     receiveVideo: VideoReceiver = readVideo) {
     signal.throwIfAborted();
     const key = 'webrtsp_probe_' + randomUUID();
@@ -342,8 +342,15 @@ export class Engine {
   }
 
   /** 向引擎登记源地址、传输方式和读取超时。 */
-  private async register(key: string, stream: Pick<Stream, 'transport' | 'rtspUrl'>, signal?: AbortSignal) {
-    const src = [stream.rtspUrl, 'transport=' + stream.transport, 'backchannel=0', 'timeout=5'].join('#');
+  private async register(key: string, stream: Pick<Stream, 'transport' | 'rtspUrl' | 'mediaFile'>, signal?: AbortSignal) {
+    const src = stream.mediaFile
+      ? this.fileProducer(stream.mediaFile)
+      : [stream.rtspUrl, 'transport=' + stream.transport, 'backchannel=0', 'timeout=5'].join('#');
     await this.client.call('PUT', { name: key, src }, 2500, streamPath, signal);
+  }
+  /** 使用引擎管理的单一 FFmpeg 进程循环读取本地视频。 */
+  private fileProducer(file: string) {
+    if (!this.mediaDirectory || !/^[a-f0-9-]{36}\.mp4$/.test(file)) throw invalidResponse();
+    return 'webrtsp-file:' + file;
   }
 }

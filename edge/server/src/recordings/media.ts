@@ -16,7 +16,7 @@ export type MediaOutcome = { outcome: 'stopped' } |
 type FileInspection = number | null | 'unavailable';
 
 export interface RecordingMedia {
-  start(options: { url: string; directory: string; onProgress(): void }): MediaWorker;
+  start(options: { url: string; directory: string; segmentSeconds?: number; onProgress(): void }): MediaWorker;
   inspectFile(path: string): Promise<FileInspection>;
 }
 
@@ -30,7 +30,7 @@ export function ffmpegMedia(segmentSeconds: number | (() => number)): RecordingM
       const finished = (/** 探测音轨后选择复制或转码。 */ async () => {
         const codec = await inputAudio(options.url, probe.signal);
         if (probe.signal.aborted) return { outcome: 'stopped' } as const;
-        worker = encode(options, typeof segmentSeconds === 'function' ? segmentSeconds() : segmentSeconds, codec === 'aac' ? 'copy' : 'aac');
+        worker = encode(options, options.segmentSeconds ?? (typeof segmentSeconds === 'function' ? segmentSeconds() : segmentSeconds), codec === 'aac' ? 'copy' : 'aac');
         return worker.finished;
       })();
       return { finished, /** 停止当前录像任务并释放占用。 */ stop() {

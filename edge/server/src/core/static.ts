@@ -46,7 +46,7 @@ export async function staticRoutes(app: FastifyInstance, webDist: string, basePa
   app.get('/index.html', index);
   app.get('/rtc.html', rtc);
   app.get('/mse.html', mse);
-  for (const path of ['/streams', '/system', '/dashboard', '/settings', '/accounts', '/integrations', '/push', '/login', '/setup', '/recordings', '/recordings/:view', '/play/:token']) {
+  for (const path of ['/streams', '/video-wall', '/system', '/dashboard', '/settings', '/accounts', '/integrations', '/push', '/login', '/setup', '/recordings', '/recordings/:view', '/play/:token']) {
     app.get(path, index);
   }
 }

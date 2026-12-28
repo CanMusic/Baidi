@@ -1,14 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ApiError } from '../core/http.js';
 
-const minimum = { segmentSeconds: 1, minFreeBytes: 0, perSourceLimit: 1, totalLimit: 1 };
+const minimum = { segmentSeconds: 1, minFreeBytes: 0, perSourceLimit: 1, totalLimit: 0, retentionDays: 1 };
 const defaults = {
   publicUrl: null as string | null,
   timeZone: 'Asia/Shanghai',
   segmentSeconds: 1800,
   minFreeBytes: 1024 ** 3,
   perSourceLimit: 4,
-  totalLimit: 16,
+  totalLimit: 0,
+  retentionDays: 1,
 };
 
 export type SystemSettings = typeof defaults;
@@ -61,6 +62,7 @@ function validate(input: unknown, base: SystemSettings) {
     if (!Object.hasOwn(minimum, key)) invalid('Settings contain unknown fields.');
     const field = key as keyof typeof minimum;
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum[field]) invalid('Invalid recording setting.');
+    if (field === 'retentionDays' && value > 36500) invalid('Invalid recording retention.');
     values[field] = value;
   }
   return values;

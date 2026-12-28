@@ -1,15 +1,6 @@
-type RecordingView = 'sessions' | 'files' | 'plans'
-export type RecordingKind = 'manual' | 'scheduled'
+type RecordingView = 'sessions' | 'files' | 'rolling' | 'history' | 'timeline'
+export type RecordingKind = 'manual' | 'scheduled' | 'rolling'
 
-export interface RecordingPlanInput {
-  token: string
-  name: string
-  enabled: boolean
-  days: number[]
-  startTime: string
-  endTime: string
-}
-export type RecordingPlan = RecordingPlanInput & { id: string }
 export interface RecordingSession {
   id: string
   token: string
@@ -25,6 +16,8 @@ export interface RecordingFile {
   sourceName: string
   kind: RecordingKind | null
   createdAt: string
+  endedAt: string
+  linked?: boolean
   name: string
   durationSeconds: number
   sizeBytes: number
@@ -35,13 +28,13 @@ export interface RecordingFileFilters {
   kind?: RecordingKind
   from?: string
   to?: string
+  date?: string
+  history?: boolean
 }
 
 export const recordingKindLabels: Record<RecordingKind, string> = {
-  manual: 'Manual recording ', scheduled: 'Scheduled recording',
+  manual: 'Manual recording', scheduled: 'Legacy scheduled recording', rolling: 'Rolling recording',
 }
-
-export const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 export const sessionLabels = {
   starting: 'Connecting…', recording: 'Recording', waiting: 'Waiting for capacity', retrying: 'Waiting to retry', paused: 'Paused',
@@ -55,30 +48,12 @@ export function matchesKeyword(keyword: string, ...fields: string[]) {
 
 /** 解析当前录像视图。 */
 export function recordingsView(value: string | null): RecordingView {
-  return value === 'files' || value === 'plans' ? value : 'sessions'
+  return value === 'files' || value === 'rolling' || value === 'history' || value === 'timeline' ? value : 'sessions'
 }
 
 /** 生成保留筛选条件的录像页地址。 */
 export function recordingsPath(view: RecordingView, token?: string) {
   return '/recordings?tab=' + view + (token ? '&token=' + encodeURIComponent(token) : '')
-}
-
-/** 从编辑表单生成录像计划参数。 */
-export function planPayload(plan: RecordingPlanInput): RecordingPlanInput {
-  const { token, name, enabled, days, startTime, endTime } = plan
-  if (!token) throw new Error('Select at least one stream.')
-  if (!name.trim()) throw new Error('Enter a schedule name.')
-  if (!days.length || days.some(day => !Number.isInteger(day) || day < 1 || day > 7)) throw new Error('Select at least one day.')
-  const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/
-  if (!validTime.test(startTime) || !validTime.test(endTime)) throw new Error('Enter a valid time.')
-  if (startTime === endTime) throw new Error('The start and end times must differ.')
-  return { token, name: name.trim(), enabled, days: [...new Set(days)].sort(), startTime, endTime }
-}
-
-/** 将执行日转换为星期文本。 */
-export function daysLabel(days: number[]) {
-  const unique = [...new Set(days)].sort()
-  return unique.length === 7 ? 'Daily' : unique.map(day => weekdays[day - 1]).join(', ')
 }
 
 /** 将录像时长转换为可读时间。 */

@@ -2,6 +2,8 @@
 
 系统由内网 Edge 和公网 Server 组成。两者是独立部署的 Node.js 服务，各自拥有 SQLite 数据库、认证和管理界面。
 
+本文记录现有架构。多 Cloud、RTSP 分发和录像回放等七项变更见[媒体服务技术设计](MediaServices.md)。产品范围见[产品需求](Requirements.md)。
+
 ## 代码边界
 
 仓库保留两套可独立构建和运行的应用。每套应用在本端目录内管理 `server/`、`web/`、pnpm 工作区和锁文件。原公共目录中的认证、会话、HTTP、第三方集成和界面组件由使用方分别维护。Server 只保留 Server 所需的账号和 HLS 逻辑。Edge 保留本地账号管理、MSE 和 WebRTC 逻辑。

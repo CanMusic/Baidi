@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Clipboard, LoaderCircle, XCircle } from 'lucide-react'
 import { api, messageOf } from '../api'
+import { usePolledQuery } from '../hooks/use-polled-query'
 import { Button } from '../ui/button'
 import { Modal } from '../ui/dialog'
 import { Input } from '../ui/forms'
@@ -72,11 +73,14 @@ export function ProbeDialog({ stream, onClose }: { stream: Stream; onClose: () =
 export function DeleteDialog({ stream, onClose, onDeleted }: { stream: Stream; onClose: () => void; onDeleted: () => void }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const load = useCallback((signal: AbortSignal) => api.deletion(stream.token, signal), [stream.token])
+  const { data: impact, error: readError } = usePolledQuery(load)
   /** 移除指定视频源记录。 */
   async function remove() {
+    if (!impact) return
     setPending(true)
     try {
-      await api.remove(stream.token)
+      await api.remove(stream.token, impact.confirmation)
       onDeleted()
     } catch (cause) {
       setError(messageOf(cause))
@@ -87,12 +91,13 @@ export function DeleteDialog({ stream, onClose, onDeleted }: { stream: Stream; o
   return (
     <Modal title="Delete stream" onClose={/** 提交期间阻止关闭弹窗。 */ () => { if (!pending) onClose() }}>
       <div className="grid gap-2 px-6 py-5 text-sm">
-        <p>Delete “{stream.name}”? This will close its active playback connections.</p>
-        {error && <p role="alert" className="text-danger">{error}</p>}
+        <p>Delete “{stream.name}”?</p>
+        {impact && <p>{impact.count} recording files · {(impact.sizeBytes / 1024 ** 2).toFixed(2)} MiB. Active recording segments will also be deleted. Download important recordings before deleting.</p>}
+        {(error || readError) && <p role="alert" className="text-danger">{error || readError}</p>}
       </div>
       <div className="flex justify-end gap-2 border-t border-line bg-canvas px-6 py-4">
         <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
-        <Button variant="destructive" onClick={remove} disabled={pending}>{pending && <LoaderCircle className="animate-spin" />}Delete stream</Button>
+        <Button variant="destructive" onClick={remove} disabled={pending || !impact}>{pending && <LoaderCircle className="animate-spin" />}Delete stream</Button>
       </div>
     </Modal>
   )
@@ -166,4 +171,53 @@ export function CopyDialog({ stream, onClose }: { stream: Stream; onClose: () =>
       </div>
     </Modal>
   )
+}
+
+
+/** 显示外部 RTSP 地址和正在播放的客户端。 */
+export function DistributionDialog({ stream, onClose }: { stream: Stream; onClose: () => void }) {
+  const load = useCallback((signal: AbortSignal) => api.distribution(stream.token, false, signal), [stream.token])
+  const { data, error } = usePolledQuery(load)
+  const [notice, setNotice] = useState('')
+  /** 在管理员主动复制时获取包含凭据的地址。 */
+  async function copy(credentials: boolean) {
+    try {
+      const result = credentials ? await api.distribution(stream.token, true) : data
+      if (result) await copyRtspAddress(result.url)
+      setNotice('RTSP URL copied.')
+    } catch (cause) { setNotice(messageOf(cause)) }
+  }
+  return <Modal title="RTSP distribution" onClose={onClose}>
+    <div className="grid gap-3 p-5">
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {data && <>
+        <Input aria-label="RTSP URL without credentials" value={data.url} readOnly />
+        <div className="flex flex-wrap gap-2"><Button onClick={() => void copy(true)}>Copy full URL</Button>
+          <Button variant="outline" onClick={() => void copy(false)}>Copy without credentials</Button></div>
+        <ul aria-label="RTSP clients" className="divide-y divide-line rounded-lg border border-line">
+          {data.clients.map(client => <li key={client.id} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-sm">
+            <span>{client.ip}</span><time>{new Date(client.startedAt).toLocaleString()}</time><span>{client.durationSeconds}s</span>
+          </li>)}
+          {!data.clients.length && <li className="px-3 py-2 text-sm text-muted">No RTSP clients</li>}
+        </ul>
+      </>}
+      {notice && <p role="status" className="text-sm text-muted">{notice}</p>}
+    </div>
+  </Modal>
+}
+
+/** 显示摄像机近七天的断线记录。 */
+export function CameraHistory({ stream, onClose }: { stream: Stream; onClose: () => void }) {
+  const load = useCallback((signal: AbortSignal) => api.cameraHistory(stream.token, signal), [stream.token])
+  const { data, error } = usePolledQuery(load)
+  return <Modal title="Connection history" onClose={onClose}>
+    <div className="p-5">
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      <ul className="grid gap-2 text-sm">
+        {data?.items.map(item => <li key={item.startedAt}>{new Date(item.startedAt).toLocaleString()} – {item.endedAt
+          ? new Date(item.endedAt).toLocaleString() : 'Offline'} · {item.durationSeconds}s</li>)}
+        {data && !data.items.length && <li className="text-muted">No offline periods</li>}
+      </ul>
+    </div>
+  </Modal>
 }

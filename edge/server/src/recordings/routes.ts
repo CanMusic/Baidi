@@ -1,19 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { toUSVString } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import { ApiError } from '../core/http.js';
 import { pagination } from '../streams/store.js';
-import { fields, invalid, nameOf, planInput, tokenOf } from './schedule.js';
+import { fields, invalid, nameOf, tokenOf } from './schedule.js';
 import type { RecordingFile } from './repository.js';
-import type { Plan } from './schedule.js';
+import { byteRange, dateBound, dayBounds, publicFile } from './content.js';
 import type { Recordings } from './service.js';
 
 type Id = { Params: { id: string } };
 const base = '/api/recordings';
-/** 返回允许客户端查看的录像文件信息。 */
-const publicFile = ({ attemptId: _attempt, basename: _basename, kind = null, ...file }: RecordingFile) => ({ ...file, kind });
-
 /** 注册录像会话、计划及文件访问接口。 */
 export function recordingRoutes(app: FastifyInstance, recordings: Recordings) {
   /** 按来源查询录像会话。 */
@@ -31,32 +29,11 @@ export function recordingRoutes(app: FastifyInstance, recordings: Recordings) {
     return reply.code(204).send();
   });
 
-  /** 读取计划及调度时区。 */
-  app.get(base + '/plans', async () => ({ items: recordings.repo.list<Plan>('plan'), timeZone: recordings.timeZone }));
-  /** 创建单个录像计划。 */
-  app.post(base + '/plans', async (request, reply) => reply.code(201).send(await recordings.savePlan(planInput(request.body))));
-  /** 批量创建录像计划。 */
-  app.post(base + '/plans/batch', async (request, reply) => {
-    const input = fields(request.body);
-    if (!Array.isArray(input.tokens) || !input.tokens.length) invalid('Select at least one stream.');
-    const tokens = [...new Set(input.tokens.map(tokenOf))];
-    const plan = planInput({ ...input, token: tokens[0] });
-    const items = await recordings.createPlans(tokens.map(token => ({ ...plan, token })));
-    return reply.code(201).send({ items });
-  });
-  /** 更新计划的执行参数。 */
-  app.put<Id>(base + '/plans/:id', async request => recordings.savePlan(planInput(request.body), request.params.id));
-  /** 切换计划启用状态。 */
-  app.patch<Id>(base + '/plans/:id', async request => {
-    const input = fields(request.body);
-    if (Object.keys(input).some(key => key !== 'enabled')) invalid('Only enabled status is accepted.');
-    if (typeof input.enabled !== 'boolean') invalid('Enabled status must be a Boolean.');
-    return recordings.setPlanEnabled(request.params.id, input.enabled);
-  });
-  /** 移除录像计划。 */
-  app.delete<Id>(base + '/plans/:id', async (request, reply) => {
-    await recordings.deletePlan(request.params.id);
-    return reply.code(204).send();
+  /** 原子启停一组滚动录像任务。 */
+  app.put(base + '/rolling', { bodyLimit: 128 * 1024 }, async request => {
+    const { tokens, enabled } = fields(request.body);
+    if (!Array.isArray(tokens) || !tokens.length || tokens.length > 1000 || typeof enabled !== 'boolean') invalid('Select streams and a rolling recording status.');
+    return recordings.setRolling([...new Set(tokens.map(tokenOf))], enabled);
   });
 
   fileRoutes(app, recordings);
@@ -68,20 +45,20 @@ function fileRoutes(app: FastifyInstance, recordings: Recordings) {
   /** 定位指定录像文件，缺失时返回业务错误。 */
   function requireFile(id: string) {
     const file = repo.get<RecordingFile>('file', id);
-    if (!file) throw new ApiError(404, 'FILE_NOT_FOUND', 'Recording file not found.');
+    if (!file || file.deleting) throw new ApiError(404, 'FILE_NOT_FOUND', 'Recording file not found.');
     return file;
   }
 
   /** 按筛选条件分页读取录像文件。 */
   app.get(base + '/files', async request => {
     const { q, page, pageSize } = pagination(request.query);
-    const { token, kind, from: rawFrom, to: rawTo } = fields(request.query);
-    if (kind !== undefined && kind !== 'manual' && kind !== 'scheduled') invalid('Invalid recording type.');
-    const from = dateBound(rawFrom);
-    const to = dateBound(rawTo);
+    const { token, kind, from: rawFrom, to: rawTo, history, date } = fields(request.query);
+    if (kind !== undefined && kind !== 'manual' && kind !== 'scheduled' && kind !== 'rolling') invalid('Invalid recording type.');
+    const { from, to } = date === undefined ? { from: dateBound(rawFrom), to: dateBound(rawTo) } : dayBounds(date, recordings.timeZone);
     if (from && to && from >= to) invalid('The start time must be earlier than the end time.');
-    const result = repo.filePage(q, token === undefined ? '' : tokenOf(token), page, pageSize, { kind, from, to });
-    return { ...result, items: result.items.map(publicFile) };
+    if (history !== undefined && !['true', 'false'].includes(String(history))) invalid('Invalid history filter.');
+    const result = repo.filePage(q, token === undefined ? '' : tokenOf(token), page, pageSize, { kind, from, to, linked: history === undefined ? undefined : history === 'false' });
+    return { ...result, from, to, timeZone: recordings.timeZone, items: result.items.map(publicFile) };
   });
   /** 更新录像文件名称。 */
   app.patch<Id>(base + '/files/:id', async request => recordings.serial(/** 串行保存文件名称以避免并发覆盖。 */ async () => {
@@ -94,52 +71,52 @@ function fileRoutes(app: FastifyInstance, recordings: Recordings) {
     await recordings.serial(() => files.remove(requireFile(request.params.id)));
     return reply.code(204).send();
   });
+  /** 取得或延长当前本地播放器对文件的占用。 */
+  app.post<Id>(base + '/files/:id/hold', async request => recordings.serial(async () => {
+    const { owner = randomUUID() } = fields(request.body ?? {});
+    if (typeof owner !== 'string' || !/^[a-f0-9-]{36}$/.test(owner)) invalid('Invalid playback identifier.');
+    files.hold('local:' + owner, requireFile(request.params.id));
+    return { owner };
+  }));
+  /** 释放本地播放器当前文件。 */
+  app.delete<Id>(base + '/holds/:id', async (request, reply) => {
+    files.release('local:' + request.params.id);
+    return reply.code(204).send();
+  });
   app.route<Id>({ method: ['GET', 'HEAD'], url: base + '/files/:id/content', exposeHeadRoute: false,
     /** 处理文件读取和分段响应。 */
     async handler(request, reply) {
-      const file = requireFile(request.params.id);
+      const { file, lease } = await recordings.serial(async () => {
+        const file = requireFile(request.params.id);
+        return { file, lease: files.acquire(file) };
+      });
       const path = files.pathOf(file);
       const metadata = await stat(path).catch(/** 将磁盘文件缺失转换为资源错误。 */ (error: NodeJS.ErrnoException) => {
+        lease.release();
         if (error.code === 'ENOENT') throw new ApiError(404, 'FILE_NOT_FOUND', 'Recording file not found.');
         throw error;
       });
       const { size } = metadata;
       reply.header('Accept-Ranges', 'bytes').header('Cache-Control', 'private, no-store');
       const range = request.headers.range ? byteRange(request.headers.range, size) : undefined;
-      if (range === null) return reply.code(416).header('Content-Range', 'bytes */' + size).send();
+      if (range === null) {
+        lease.release();
+        return reply.code(416).header('Content-Range', 'bytes */' + size).send();
+      }
       if (range) reply.code(206).header('Content-Range', 'bytes ' + range.start + '-' + range.end + '/' + size);
       if (fields(request.query).download === 'true') {
         const filename = encodeURIComponent(toUSVString(file.name) + '.mp4').replace(/['()*]/g, ch => '%' + ch.charCodeAt(0).toString(16));
         reply.header('Content-Disposition', "attachment; filename=recording.mp4; filename*=UTF-8''" + filename);
       }
       reply.type('video/mp4').header('Content-Length', range ? range.end - range.start + 1 : size);
-      return request.method === 'HEAD' ? reply.send() : reply.send(createReadStream(path, range));
+      if (request.method === 'HEAD') {
+        lease.release();
+        return reply.send();
+      }
+      const stream = createReadStream(path, { ...range, signal: lease.signal });
+      stream.once('close', lease.release);
+      reply.raw.once('close', () => stream.destroy());
+      return reply.send(stream);
     },
   });
-}
-
-/** 校验录像查询使用的时间边界。 */
-function dateBound(value: unknown) {
-  if (value === undefined) return;
-  if (typeof value !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) {
-    invalid('Recording timestamps must be in ISO 8601 format and include a time zone.');
-  }
-  const instant = new Date(value);
-  const day = new Date(value.slice(0, 10) + 'T00:00:00Z');
-  if (!Number.isFinite(instant.getTime()) || day.toISOString().slice(0, 10) !== value.slice(0, 10)) {
-    invalid('Invalid recording timestamp.');
-  }
-  const utc = instant.toISOString();
-  if (utc.length !== 24) invalid('Recording timestamp is out of range.');
-  return utc;
-}
-
-/** 解析可满足的字节范围，供回放跳转使用。 */
-function byteRange(input: string, size: number) {
-  const match = /^bytes=(\d*)-(\d*)$/.exec(input);
-  if (!match || (!match[1] && !match[2]) || !size) return null;
-  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
-  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
-  return start <= end ? { start, end } : null;
 }

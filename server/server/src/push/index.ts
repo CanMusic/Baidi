@@ -7,11 +7,12 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import { ApiError } from '../core/http.js';
 import { cacheBytes, full, MediaCache, playlist, streamBytes } from './cache.js';
+import { RecordingRelay } from './recording-relay.js';
 import { Peer } from './control.js';
 import { pushRoutes } from './routes.js';
 import { NodeStore, type Source } from './store.js';
 
-type Published = Source & { nodeId: string; localId: string };
+export type Published = Source & { nodeId: string; localId: string };
 type Job = {
   cache: MediaCache; uploadToken: string; started: number;
   ready: Promise<void>; wake: () => void; resumeBy?: number;
@@ -33,6 +34,7 @@ function offline() {
 
 export class PushService {
   private readonly store: NodeStore;
+  readonly recordings = new RecordingRelay();
   private readonly peers = new Map<string, Peer>();
   private readonly deadlines = new Map<string, number>();
   private readonly published = new Map<string, Published>();
@@ -46,6 +48,7 @@ export class PushService {
   constructor(
     path: string, private readonly logger: FastifyBaseLogger,
     private readonly onWithdraw?: (id: string) => void,
+    private readonly onPlaybackWithdraw?: (id: string) => void,
   ) {
     this.storePath = path;
     this.store = new NodeStore(path);
@@ -88,13 +91,39 @@ export class PushService {
       const state = this.connection(node.id);
       const sources = [];
       for (const source of this.published.values()) {
-        if (source.nodeId !== node.id) continue;
+        if (source.nodeId !== node.id || !canLive(source)) continue;
         const demand = this.demands.get(source.id);
         const streaming = fresh(demand?.job, now) && (state.connected || state.reconnecting);
         sources.push({ id: source.id, name: source.name, nodeId: node.id, nodeName: node.name,
-          ...state, available: streaming || (state.connected && !demand?.error), streaming });
+          ...state, camera: state.connected ? source.camera ?? 'unknown' : 'unknown', media: source.media ?? 'unknown', available: streaming || (state.connected && !demand?.error), streaming });
       }
       return sources;
+    });
+  }
+
+  /** 查询上报回放权限的来源和节点状态。 */
+  playbackSources() {
+    const nodes = new Map(this.store.nodes().filter(node => node.enabled).map(node => [node.id, node.name]));
+    return [...this.published.values()].filter(source => source.playback && nodes.has(source.nodeId))
+      .map(source => ({ id: source.id, name: source.name, nodeId: source.nodeId, nodeName: nodes.get(source.nodeId),
+        connected: this.connection(source.nodeId).connected }));
+  }
+
+  /** 检查回放授权和当前节点连接。 */
+  playbackSource(id: string) {
+    const source = this.published.get(id);
+    if (!source?.playback || !source.playbackVersion) throw new ApiError(403, 'PLAYBACK_DENIED', '录像回放权限无效');
+    const peer = this.peers.get(source.nodeId);
+    if (!peer?.ready || peer.version !== 2) throw new ApiError(503, 'EDGE_OFFLINE', 'Edge 节点离线');
+    return { source, peer, version: source.playbackVersion };
+  }
+
+  /** 在已授权节点上更新当前回放文件的占用。 */
+  playbackUse(sourceId: string, session: string, fileId?: string) {
+    const source = this.published.get(sourceId);
+    const peer = source && this.peers.get(source.nodeId);
+    if (peer?.ready && peer.version === 2) peer.send({
+      type: fileId ? 'recordings.keep' : 'recordings.release', session, fileId,
     });
   }
 
@@ -103,11 +132,14 @@ export class PushService {
     for (const source of this.published.values()) {
       if (source.nodeId !== nodeId) continue;
       this.withdraw(source.id);
+      this.withdrawPlayback(source.id);
       if (deleted) this.published.delete(source.id);
     }
     this.faults.recover(nodeId);
     this.deadlines.delete(nodeId);
-    this.peers.get(nodeId)?.socket.close(1008, 'Node revoked');
+    const peer = this.peers.get(nodeId);
+    if (peer) this.recordings.disconnect(peer);
+    peer?.socket.close(1008, 'Node revoked');
     this.peers.delete(nodeId);
     this.logger.info({ event: 'push.revoked', nodeId }, '已撤销节点推流授权');
   }
@@ -121,26 +153,39 @@ export class PushService {
     this.onWithdraw?.(id);
   }
 
-  /** 对比节点清单并撤下已移除的视频源。 */
+  /** 撤销该来源的回放会话和字节传输。 */
+  private withdrawPlayback(id: string) {
+    this.recordings.closeSource(id);
+    this.onPlaybackWithdraw?.(id);
+  }
+
+  /** 按权限和授权版本同步清单，独立撤销直播与回放。 */
   private sync(nodeId: string, items: Source[]) {
     const sources = new Set(items.map(item => item.id));
     for (const source of this.published.values()) {
       if (source.nodeId !== nodeId || sources.has(source.localId)) continue;
       this.withdraw(source.id);
+      this.withdrawPlayback(source.id);
       this.published.delete(source.id);
     }
     for (const item of items) {
       const id = `cascade:${nodeId}:${item.id}`;
-      this.published.set(id, { nodeId, id, name: item.name, localId: item.id });
+      const previous = this.published.get(id);
+      const next = { ...item, nodeId, id, localId: item.id };
+      if (previous && canLive(previous) && !canLive(next)) this.withdraw(id);
+      if (previous?.playback && (!next.playback || previous.playbackVersion !== next.playbackVersion)) this.withdrawPlayback(id);
+      this.published.set(id, next);
     }
   }
 
   /** 接管节点控制连接，处理清单同步和任务状态上报。 */
-  accept(nodeId: string, socket: WebSocket) {
+  accept(nodeId: string, socket: WebSocket, version = 1) {
     const previous = this.peers.get(nodeId);
+    if (previous) this.recordings.disconnect(previous);
     previous?.socket.terminate();
     if (previous?.ready) this.deadlines.set(nodeId, Date.now() + 60_000);
     const peer = new Peer(socket, /** 保存最新清单并尝试恢复观看需求。 */ items => {
+      if (this.peers.get(nodeId) !== peer) return;
       this.store.publish(nodeId, items);
       this.sync(nodeId, items);
       if (peer.ready) return;
@@ -156,6 +201,7 @@ export class PushService {
         this.start(demand, true);
       }
     }, /** 核对节点、来源和任务后应用上报状态。 */ status => {
+      if (this.peers.get(nodeId) !== peer) return;
       const demand = this.jobs.get(status.streamId);
       if (!demand?.job || demand.source.nodeId !== nodeId || demand.source.localId !== status.sourceId) return;
       if (status.state === 'running') demand.job.resumeBy = undefined;
@@ -163,10 +209,11 @@ export class PushService {
     }, /** 仅清理当前连接对应的节点状态。 */ reason => {
       if (this.peers.get(nodeId) !== peer) return;
       this.peers.delete(nodeId);
+      this.recordings.disconnect(peer);
       if (peer.ready) this.deadlines.set(nodeId, Date.now() + 60_000);
       const report = this.faults.fail(nodeId, reason);
       if (report) this.logger.warn({ event: 'push.disconnected', nodeId, reason, ...report }, '节点控制连接断开');
-    });
+    }, version, message => this.recordings.message(peer, message));
     this.peers.set(nodeId, peer);
   }
 
@@ -286,7 +333,7 @@ export class PushService {
   /** 读取当前观众的媒体文件，首次请求清单时按需启动推流。 */
   async read(id: string, viewer: string, file: string): Promise<Buffer> {
     const source = this.published.get(id);
-    if (!source) throw new ApiError(404, 'SOURCE_NOT_FOUND', '视频源不存在');
+    if (!source || !canLive(source)) throw new ApiError(404, 'SOURCE_NOT_FOUND', '视频源不存在');
     let demand = this.demands.get(id);
     if (file !== playlist) {
       if (!demand?.job || !demand.viewers.has(viewer)) throw new ApiError(404, 'MEDIA_NOT_FOUND', '播放文件已失效');
@@ -330,8 +377,14 @@ export class PushService {
     clearInterval(this.timer);
     for (const demand of this.demands.values()) this.stop(demand);
     this.demands.clear();
-    for (const peer of this.peers.values()) peer.socket.terminate();
+    for (const peer of this.peers.values()) {
+      this.recordings.disconnect(peer);
+      peer.socket.terminate();
+    }
     this.peers.clear();
     this.store.close();
   }
 }
+
+/** 旧版清单中的视频源按直播授权处理。 */
+function canLive(source: Source) { return source.live !== false && source.enabled !== false; }

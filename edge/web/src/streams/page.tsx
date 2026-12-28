@@ -6,7 +6,7 @@ import { Input, Select } from '../ui/forms'
 import { IconButton } from '../ui/icon-button'
 import { cn } from '../ui/cn'
 import { Player } from '../player/Player'
-import { CopyDialog, DeleteDialog, ProbeDialog } from './actions'
+import { CameraHistory, DistributionDialog, CopyDialog, DeleteDialog, ProbeDialog } from './actions'
 import { StreamEditor } from './editor'
 import { pullLabels, recordingLabels, type StreamFilters, type StreamRow } from './model'
 import { DiscoveryDialog } from './onvif/dialog'
@@ -34,6 +34,10 @@ function StreamSearch({ pending, refresh }: { pending: boolean; refresh: () => v
       <Select label="Filter by pull status" value={filters.state ?? 'all'}
         options={[{ value: 'all', label: 'All pull statuses' }, ...Object.entries(pullLabels).map(([value, label]) => ({ value, label }))]}
         onValueChange={value => setFilters({ ...filters, state: value === 'all' ? undefined : value as StreamFilters['state'] })} />
+      <Select label="Camera status" value={filters.cameraState ?? 'all'}
+        options={[{ value: 'all', label: 'All camera statuses' }, { value: 'online', label: 'Online' }, { value: 'offline', label: 'Offline' },
+          { value: 'unknown', label: 'Unknown' }, { value: 'disabled', label: 'Disabled' }]}
+        onValueChange={value => setFilters({ ...filters, cameraState: value === 'all' ? undefined : value as StreamFilters['cameraState'] })} />
       <Select label="Filter by recording status" value={filters.recordingState ?? 'all'}
         options={[{ value: 'all', label: 'All recording statuses' }, ...Object.entries(recordingLabels).map(([value, label]) => ({ value, label }))]}
         onValueChange={value => setFilters({ ...filters, recordingState: value === 'all' ? undefined : value as StreamFilters['recordingState'] })} />
@@ -93,6 +97,10 @@ function ActiveDialog({ dialog, close, refresh, notify, discoveryTrigger }: {
       return <ProbeDialog stream={dialog.stream} onClose={() => completed()} />
     case 'copy':
       return <CopyDialog stream={dialog.stream} onClose={close} />
+    case 'distribution':
+      return <DistributionDialog stream={dialog.stream} onClose={close} />
+    case 'history':
+      return <CameraHistory stream={dialog.stream} onClose={close} />
     case 'delete':
       return <DeleteDialog stream={dialog.stream} onClose={close} onDeleted={() => completed('Stream deleted.')} />
     case 'preview':

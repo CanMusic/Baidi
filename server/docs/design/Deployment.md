@@ -16,7 +16,7 @@ Server 不连接摄像机，不录像，也不向其他节点推流。每个 Edg
 - Edge 使用 [`edge/deploy/compose.yaml`](../../../edge/deploy/compose.yaml) 与 [`edge/deploy/.env.example`](../../../edge/deploy/.env.example)
 - Server 使用 [`server/deploy/compose.yaml`](../../deploy/compose.yaml) 与 [`server/deploy/.env.example`](../../deploy/.env.example)
 
-开发或本机联调时，分别构建 `baidi-edge:local` 和 `baidi-server:local`，然后在各自部署目录运行 Compose。Edge 默认管理端口为 8080，WebRTC 媒体为 TCP/UDP 8555。Server 默认管理端口为 8080。生产环境请分别限制管理入口和持久化目录权限。Edge 使用 `AUTH_ENCRYPTION_KEY`。Server 通过 HTTPS 提供管理界面，使用 Changfeng 的 TOTP，Compose 只读挂载宿主用户的 `~/.config/totp/secret`。运行用户 UID 1000 须能读取该文件。缺失、不可读或格式错误时启动失败。
+开发或本机联调时，分别构建 `baidi-edge:local` 和 `baidi-server:local`，然后在各自部署目录运行 Compose。Edge 默认管理端口为 8080，对外 RTSP 分发为 TCP 8554，WebRTC 媒体为 TCP/UDP 8555，录像与 MP4 文件分别保存在 `data/recordfiles/` 和 `data/media/`。Server 默认管理端口为 8080。生产环境请分别限制管理入口和持久化目录权限。Edge 使用 `AUTH_ENCRYPTION_KEY`。Server 通过 HTTPS 提供管理界面，使用 Changfeng 的 TOTP，Compose 只读挂载宿主用户的 `~/.config/totp/secret`。运行用户 UID 1000 须能读取该文件。缺失、不可读或格式错误时启动失败。
 
 从 Server 工程目录运行以下构建命令。排除开发数据、依赖、密钥和证书。两端默认占用相同的宿主机管理端口。同机联调使用[独立验收配置](../../tests/README.md)。
 

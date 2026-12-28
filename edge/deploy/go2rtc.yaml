@@ -1,8 +1,12 @@
 api:
   listen: "127.0.0.1:1984"
-  allow_paths: [/api, /api/streams, /api/preload, /api/ws]
+  allow_paths: [/api, /api/streams, /api/preload, /api/ws, /api/webrtsp/distribution]
 rtsp:
+  distribution: ":8556"
   listen: "127.0.0.1:8554"
+exec:
+  allow_paths: [ffmpeg]
+  webrtsp_media: /media
 webrtc:
   listen: ":8555"
   candidates:

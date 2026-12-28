@@ -18,7 +18,8 @@ export function parseStreamJson(value: unknown): StreamDraft[] {
       typeof stream.rtspUrl !== 'string' || !stream.rtspUrl.trim() || stream.rtspUrl.length > 4096 ||
       typeof stream.enabled !== 'boolean' ||
       (stream.transport !== 'tcp' && stream.transport !== 'udp') ||
-      (stream.pullMode !== 'on-demand' && stream.pullMode !== 'always')) {
+      (stream.pullMode !== 'on-demand' && stream.pullMode !== 'always') ||
+      (stream.rollingEnabled !== undefined && typeof stream.rollingEnabled !== 'boolean')) {
       throw new Error(`Stream ${index + 1} contains invalid fields.`)
     }
     return {
@@ -28,6 +29,7 @@ export function parseStreamJson(value: unknown): StreamDraft[] {
       enabled: stream.enabled,
       transport: stream.transport,
       pullMode: stream.pullMode,
+      ...(stream.rollingEnabled === true ? { rollingEnabled: true } : {}),
     }
   })
 }

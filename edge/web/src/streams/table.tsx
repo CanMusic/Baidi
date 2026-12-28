@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable, type CellContext } from '@tanstack/react-table'
-import { Copy, Play, Star, Video } from 'lucide-react'
+import { Copy, History, Play, Star, Video } from 'lucide-react'
 import { Link } from 'react-router'
 import { cn } from '../ui/cn'
 import { EmptyState } from '../ui/empty-state'
@@ -92,7 +92,7 @@ function useStreamColumns({ pendingRows, onAction, onFavorite }: RowActions) {
               aria-pressed={stream.favorite} disabled={pendingRows.has(stream.token)} onClick={() => onFavorite(stream)}>
               <Star className={cn('size-3.5', stream.favorite && 'fill-current text-amber-500')} />
             </IconButton>
-            {stream.playable ? (
+            {(stream.playable || stream.enabled && stream.cameraState === 'offline') ? (
               <button type="button" className="flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left font-medium outline-ring hover:text-accent"
                 aria-label={'Preview stream ' + getValue()} title={getValue()} onClick={() => onAction('preview', stream)}>
                 <span className="truncate">{getValue()}</span><Play aria-hidden className="size-3.5 shrink-0 opacity-65" />
@@ -110,12 +110,31 @@ function useStreamColumns({ pendingRows, onAction, onFavorite }: RowActions) {
         header: 'RTSP URL',
         /** 显示截断的地址，复制时仍使用完整地址。 */
         cell: ({ row, getValue }) => !getValue()
-          ? <span className="text-xs text-muted">—</span>
+          ? <span className="text-xs text-muted">{row.original.sourceType === 'mp4' ? 'MP4' : '—'}</span>
           : <div className="flex items-center gap-1">
             <span className="block max-w-[clamp(8rem,17vw,21rem)] truncate font-mono text-xs text-muted" title={getValue() ?? undefined}>{getValue()}</span>
             <IconButton label="Copy full RTSP URL" onClick={() => onAction('copy-rtsp', row.original)}><Copy /></IconButton>
           </div>,
       }),
+      helper.display({
+        id: 'camera', header: 'Camera',
+        cell: ({ row }) => {
+          const stream = row.original
+          const state = stream.cameraState ?? 'unknown'
+          return <div className="flex items-center gap-1">
+            <StatusMark tone={state === 'online' ? 'active' : state === 'offline' ? 'bad' : 'neutral'}>
+              {stream.deleting ? 'Deleting' : state[0]!.toUpperCase() + state.slice(1)}
+            </StatusMark>
+            <IconButton label="Connection history" onClick={() => onAction('history', stream)}><History /></IconButton>
+          </div>
+        },
+      }),
+      helper.display({
+        id: 'rtsp-clients', header: 'RTSP clients',
+        cell: ({ row }) => row.original.rtspClients === undefined ? '—' :
+          <IconButton label="RTSP distribution" onClick={() => onAction('distribution', row.original)}>{row.original.rtspClients}</IconButton>,
+      }),
+      helper.accessor(row => row.status.clients, { id: 'web-clients', header: 'Web clients' }),
       ...statusColumns,
       helper.display({
         id: 'actions',
@@ -163,7 +182,7 @@ export function StreamsTable({ items, loading, filtering, failed, ...actions }: 
         </thead>
         <tbody>
           {table.getRowModel().rows.map(/** 渲染当前视频源行。 */ row => (
-            <tr key={row.id} className="group">
+            <tr key={row.id} className={cn('group', row.original.cameraState === 'offline' && 'text-muted bg-soft/40')}>
               {row.getVisibleCells().map(/** 按列定义显示单元格。 */ cell => (
                 <td className={cn(
                   'td whitespace-nowrap transition-colors group-hover:bg-soft',

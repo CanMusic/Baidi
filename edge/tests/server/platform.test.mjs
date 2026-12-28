@@ -18,6 +18,12 @@ import { RuntimeMonitor } from '../../server/dist/system/runtime.js';
 
 const rtspUrl = 'rtsp://operator:camera-password@camera.local/main?password=query-password&mode=1';
 
+async function removeStream(app, token) {
+  const url = '/api/streams/' + token;
+  const confirmation = (await app.inject(url + '/deletion')).json().confirmation;
+  return app.inject({ method: 'DELETE', url, payload: { confirmation } });
+}
+
 test('设备网络白名单限制 RTSP 目标', () => {
   assert.equal(validateAddress('rtsp://10.20.30.40/live', ['10.20.0.0/16']), 'rtsp://10.20.30.40/live');
   assert.throws(() => validateAddress('rtsp://10.21.30.40/live', ['10.20.0.0/16']), /allowed device networks/);
@@ -129,7 +135,7 @@ test('删除视频源的日志经过脱敏后仍能关联创建时的源标识',
   t.after(() => sink.close());
   t.mock.method(app.log, 'info', sink.log.info.bind(sink.log));
   assert.equal((await insert(app)).statusCode, 201);
-  assert.equal((await app.inject({ method: 'DELETE', url: '/api/streams/camera' })).statusCode, 204);
+  assert.equal((await removeStream(app, 'camera')).statusCode, 204);
   assert.deepEqual(logs.filter(log => ['stream.created', 'stream.deleted'].includes(log.event))
     .map(log => [log.event, log.sourceId]), [['stream.created', 'camera'], ['stream.deleted', 'camera']]);
   assert.doesNotMatch(JSON.stringify(logs), /camera-password|query-password|"token":/);
@@ -159,9 +165,9 @@ test('视频源可增查改删，返回完整地址并按关键字分页', async
   assert.equal(edited.json().status.state, 'disabled');
   assert.equal(edited.json().name, '新名称');
   assert.equal(engine.streams.size, 1);
-  assert.equal((await app.inject({ method: 'DELETE', url: '/api/streams/camera' })).statusCode, 204);
+  assert.equal((await removeStream(app, 'camera')).statusCode, 204);
   assert.equal((await app.inject('/api/streams/camera')).statusCode, 404);
-  assert.equal((await app.inject({ method: 'DELETE', url: '/api/streams/camera' })).statusCode, 404);
+  assert.equal((await removeStream(app, 'camera')).statusCode, 404);
 });
 
 test('拒绝错误地址、保留标识、错误分页和失效的输入格式', async t => {
@@ -444,7 +450,7 @@ test('常拉流在无观众时启动并重试，切换按需、禁用或删除�
   assert.equal(engine.streams.size, 0);
   await update({ enabled: true });
   await poll(() => engine.preloads.size === 1);
-  assert.equal((await app.inject({ method: 'DELETE', url: '/api/streams/camera' })).statusCode, 204);
+  assert.equal((await removeStream(app, 'camera')).statusCode, 204);
   await poll(() => engine.preloads.size === 0);
 });
 
@@ -603,12 +609,12 @@ test('应用构造或插件注册失败时释放已打开的数据库连接', as
   assert.equal(closed.size, 4);
   closed.clear();
   await assert.rejects(() => buildApp({ ...options, go2rtcUrl: 'http://localhost', webDist: notDirectory }), /ENOTDIR|must be a directory/);
-  assert.equal(closed.size, 6);
+  assert.equal(closed.size, 7);
 });
 
 test('数据库架构初始化失败时释放当前连接和所有已构造的依赖', async t => {
   const schemaCounts = new Map([
-    ['streams', 1], ['integration_apps', 4], ['push_config', 5], ['recording_records', 6],
+    ['streams', 1], ['integration_apps', 4], ['camera_outages', 5], ['recording_records', 6], ['push_config', 7],
   ]);
   const closed = new Set();
   let current;
@@ -660,7 +666,7 @@ test('应用预启动失败时停止周期采集，清理出错仍释放后续�
   const app = await buildApp({ databasePath: ':memory:', go2rtcUrl: engine.url,
     authSecret: Buffer.alloc(32), recordings: { directory: notDirectory } });
   await assert.rejects(() => app.ready(), { code: 'EEXIST' });
-  const expected = ['monitor', 'db', 'db', 'db', 'engine', 'db', 'db', 'db'];
+  const expected = ['monitor', 'db', 'db', 'db', 'db', 'engine', 'db', 'db', 'db'];
   assert.deepEqual(cleanup, expected);
   await assert.rejects(() => app.close(), /Could not release application resources/);
   assert.deepEqual(cleanup, expected);

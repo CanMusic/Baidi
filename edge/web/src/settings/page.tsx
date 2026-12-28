@@ -6,15 +6,17 @@ import { Button } from '../ui/button'
 import { Modal } from '../ui/dialog'
 import { Input } from '../ui/forms'
 import { IconButton } from '../ui/icon-button'
+import { DistributionForm } from './distribution'
 import type { SettingsSnapshot, SystemSettings } from './model'
 
 const fields = [
   { key: 'publicUrl', label: 'Public playback URL', tip: 'Used in playback links. Enter an HTTP or HTTPS origin that clients can reach, such as https://video.example.com. Leave blank to use the address of this console.' },
-  { key: 'timeZone', label: 'Recording schedule time zone', tip: 'Use an IANA time zone name. Existing schedules will use the new time zone.' },
+  { key: 'timeZone', label: 'Recording time zone', tip: 'Use an IANA time zone name for recording dates and the timeline.' },
   { key: 'segmentSeconds', label: 'Segment duration (seconds)', min: 1, tip: 'Applies to new recording processes.' },
   { key: 'minFreeBytes', label: 'Minimum free disk space (bytes)', min: 0, tip: 'Recording pauses when free space reaches this threshold.' },
   { key: 'perSourceLimit', label: 'Concurrent recordings per stream', min: 1, tip: 'Reducing the limit lets existing recordings finish.' },
-  { key: 'totalLimit', label: 'Total concurrent recordings', min: 1, tip: 'Reducing the limit lets existing recordings finish.' },
+  { key: 'totalLimit', label: 'Total concurrent recordings', min: 0, tip: 'Use 0 for unlimited concurrency. Reducing the limit lets existing recordings finish.' },
+  { key: 'retentionDays', label: 'Rolling recording retention (days)', min: 1, tip: 'Completed rolling recordings older than this value are removed.' },
 ] as const
 
 type Draft = Record<keyof SystemSettings, string>
@@ -166,5 +168,6 @@ export function SettingsPage() {
         : <p role="status" className="text-sm text-muted">Loading…</p>}
     </div>}
     {snapshot && <SettingsForm snapshot={snapshot} onSaved={setSnapshot} />}
+    <DistributionForm />
   </>
 }

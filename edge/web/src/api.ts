@@ -1,4 +1,4 @@
-import type { RecordingFile, RecordingFileFilters, RecordingPlan, RecordingPlanInput, RecordingSession } from './recordings/model'
+import type { RecordingFile, RecordingFileFilters, RecordingSession } from './recordings/model'
 import type { ProbeResult, Stream, StreamDraft, StreamFilters, StreamPage } from './streams/model'
 import type { StreamJsonFile } from './streams/json'
 import type { AutoPreview, ProfileInput, Profiles, SaveInput, Scan, ScanInput, Verification, VerifyInput } from './streams/onvif/model'
@@ -46,8 +46,6 @@ const scanPath = (id: string) => scans + '/' + encodeURIComponent(id)
 const recordings = '/recordings'
 /** 生成录像文件的资源路径。 */
 const filePath = (id: string) => recordings + '/files/' + encodeURIComponent(id)
-/** 生成录像计划的资源路径。 */
-const planPath = (id: string) => recordings + '/plans/' + encodeURIComponent(id)
 
 export interface PushSettings {
   enabled: boolean
@@ -69,7 +67,14 @@ interface PushExport {
   enabled: boolean
   exported: boolean
   unsupported?: boolean
+  playback?: boolean
 }
+
+export interface PushTarget extends PushStatus { id: string; name: string }
+export interface PushGrant { token: string; live: boolean; playback: boolean }
+export interface DistributionSettings { host: string; username: string; authenticated: boolean; ready: boolean }
+export interface RtspClient { id: number; ip: string; startedAt: string; durationSeconds: number }
+export interface CameraOutage { startedAt: string; endedAt: string | null; durationSeconds: number }
 
 export interface PushExports {
   items: PushExport[]
@@ -78,6 +83,13 @@ export interface PushExports {
 
 export const api = {
   push: {
+    targets: (signal?: AbortSignal) => request<{ items: PushTarget[] }>('/push/targets', { signal }),
+    saveTarget: (id: string | undefined, body: PushSettings & { name: string; token?: string }) =>
+      request<PushTarget>('/push/targets' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PUT' : 'POST', body }),
+    removeTarget: (id: string) => request<void>('/push/targets/' + encodeURIComponent(id), { method: 'DELETE' }),
+    targetExports: (id: string, signal?: AbortSignal) => request<PushExports>('/push/targets/' + encodeURIComponent(id) + '/exports', { signal }),
+    saveTargetExports: (id: string, sources: PushGrant[], version: string) =>
+      request<PushExports>('/push/targets/' + encodeURIComponent(id) + '/exports', { method: 'PUT', body: { sources, version } }),
     /** 读取推流配置和当前连接状态。 */
     config: (signal?: AbortSignal) => request<PushStatus>('/push/config', { signal }),
     /** 保存节点连接参数，留空时沿用已保存的密钥。 */
@@ -134,7 +146,16 @@ export const api = {
   /** 更新指定视频源的字段。 */
   update: (token: string, body: Partial<StreamDraft>) => request<Stream>(streamPath(token), { method: 'PUT', body }),
   /** 移除指定视频源记录。 */
-  remove: (token: string) => request<void>(streamPath(token), { method: 'DELETE' }),
+  remove: (token: string, confirmation: string) => request<void>(streamPath(token), { method: 'DELETE', body: { confirmation } }),
+  deletion: (token: string, signal?: AbortSignal) =>
+    request<{ confirmation: string; count: number; sizeBytes: number }>(streamPath(token) + '/deletion', { signal }),
+  distribution: (token: string, credentials = false, signal?: AbortSignal) =>
+    request<{ url: string; clients: RtspClient[] }>(streamPath(token) + '/distribution' + (credentials ? '?credentials=true' : ''), { signal }),
+  rtspSettings: (signal?: AbortSignal) => request<DistributionSettings>('/settings/rtsp', { signal }),
+  saveRtspSettings: (body: { host: string; username: string; password: string }) =>
+    request<DistributionSettings>('/settings/rtsp', { method: 'PUT', body }),
+  cameraHistory: (token: string, signal?: AbortSignal) =>
+    request<{ items: CameraOutage[] }>(streamPath(token) + '/camera-history', { signal }),
   /** 使用编辑中的参数测试连接，保留已保存的配置。 */
   test: (token: string, body?: Partial<Pick<StreamDraft, 'rtspUrl' | 'transport'>>, signal?: AbortSignal) =>
     request<ProbeResult>(`${streamPath(token)}/test`, { method: 'POST', body, signal }),
@@ -152,27 +173,23 @@ export const api = {
     if (filters?.kind) params.set('kind', filters.kind)
     if (filters?.from) params.set('from', filters.from)
     if (filters?.to) params.set('to', filters.to)
-    return request<{ items: RecordingFile[]; total: number; page: number; pageSize: number }>(recordings + '/files?' + params, { signal })
+    if (filters?.date) params.set('date', filters.date)
+    if (filters?.history !== undefined) params.set('history', String(filters.history))
+    return request<{ items: RecordingFile[]; total: number; page: number; pageSize: number; from?: string; to?: string; timeZone: string }>(recordings + '/files?' + params, { signal })
   },
   /** 生成录像回放或下载地址。 */
   recordingContent: (id: string, download = false) => appPath('/api' + filePath(id)) + '/content' + (download ? '?download=true' : ''),
+  /** 保护播放器打开的文件，定期续用同一占用记录。 */
+  holdRecording: (id: string, owner?: string) => request<{ owner: string }>(filePath(id) + '/hold', { method: 'POST', body: { owner } }),
+  /** 释放播放器打开的文件。 */
+  releaseRecording: (owner: string) => request<void>(recordings + '/holds/' + encodeURIComponent(owner), { method: 'DELETE', keepalive: true }),
   /** 修改录像文件的显示名称。 */
   renameRecording: (id: string, name: string) => request<RecordingFile>(filePath(id), { method: 'PATCH', body: { name } }),
   /** 删除指定的录像文件。 */
   removeRecordingFile: (id: string) => request<void>(filePath(id), { method: 'DELETE' }),
-  /** 读取录像计划及调度时区。 */
-  recordingPlans: (signal?: AbortSignal) => request<{ items: RecordingPlan[]; timeZone: string }>(recordings + '/plans', { signal }),
-  /** 为单个视频源创建录像计划。 */
-  createRecordingPlan: (body: RecordingPlanInput) => request<RecordingPlan>(recordings + '/plans', { method: 'POST', body }),
-  /** 批量为选中的视频源创建同一计划。 */
-  createRecordingPlans: ({ token: _token, ...plan }: RecordingPlanInput, tokens: string[]) =>
-    request<{ items: RecordingPlan[] }>(recordings + '/plans/batch', { method: 'POST', body: { ...plan, tokens } }),
-  /** 更新指定计划的时间和视频源。 */
-  updateRecordingPlan: (id: string, body: RecordingPlanInput) => request<RecordingPlan>(planPath(id), { method: 'PUT', body }),
-  /** 切换计划的启用状态。 */
-  setRecordingPlanEnabled: (id: string, enabled: boolean) => request<RecordingPlan>(planPath(id), { method: 'PATCH', body: { enabled } }),
-  /** 删除指定录像计划。 */
-  removeRecordingPlan: (id: string) => request<void>(planPath(id), { method: 'DELETE' }),
+  /** 批量保存滚动录像开关。 */
+  rolling: (tokens: string[], enabled: boolean) =>
+    request<{ items: string[] }>(recordings + '/rolling', { method: 'PUT', body: { tokens, enabled } }),
   /** 获取运行指标、磁盘容量和软件版本。 */
   system: (signal?: AbortSignal) => request<SystemStatus>('/system/status', { signal }),
   /** 获取当前设置及默认值。 */

@@ -1,9 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../core/database.js';
-import type { Plan } from './schedule.js';
 
 export type SessionState = 'starting' | 'recording' | 'waiting' | 'retrying' | 'paused';
-type RecordingKind = 'manual' | 'scheduled';
+export type RecordingKind = 'manual' | 'scheduled' | 'rolling';
 export interface Session {
   id: string;
   token: string;
@@ -23,6 +22,7 @@ export interface Attempt {
   sourceName: string;
   sessionId: string;
   kind?: RecordingKind;
+  linked?: boolean;
   gapStartedAt?: string;
   previousAttemptId?: string;
   interrupted?: boolean;
@@ -37,6 +37,9 @@ export interface RecordingFile {
   kind?: RecordingKind | null;
   name: string;
   createdAt: string;
+  endedAt?: string;
+  linked?: boolean;
+  deleting?: boolean;
   durationSeconds: number;
   sizeBytes: number;
   gapBefore?: { startedAt: string; endedAt: string };
@@ -46,6 +49,7 @@ interface FileFilters {
   kind?: RecordingKind;
   from?: string;
   to?: string;
+  linked?: boolean;
 }
 
 export class RecordingRepository {
@@ -57,7 +61,9 @@ export class RecordingRepository {
       'PRAGMA busy_timeout = 3000;' +
       'CREATE TABLE IF NOT EXISTS recording_records (' +
         'kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind, id));' +
-      'CREATE INDEX IF NOT EXISTS recording_files_date ON recording_records(json_extract(body, \'$.createdAt\')) WHERE kind=\'file\';',
+      'CREATE INDEX IF NOT EXISTS recording_files_date ON recording_records(json_extract(body, \'$.createdAt\')) WHERE kind=\'file\';' +
+      "CREATE INDEX IF NOT EXISTS recording_files_source ON recording_records(body->>'$.token', body->>'$.createdAt') WHERE kind='file';" +
+      "CREATE INDEX IF NOT EXISTS recording_rolling_end ON recording_records(body->>'$.endedAt') WHERE kind='file' AND body->>'$.linked'=1 AND body->>'$.kind'='rolling';",
     ));
   }
 
@@ -71,7 +77,7 @@ export class RecordingRepository {
   filePage(q: string, token: string, page: number, pageSize: number, filters: FileFilters) {
     const date = "json_extract(body, '$.createdAt')";
     const conditions = [
-      "kind='file'", "(?='' OR body->>'$.token'=?)",
+      "kind='file'", "COALESCE(body->>'$.deleting',0)=0", "(?='' OR body->>'$.token'=?)",
       "(instr(lower(body->>'$.sourceName'), lower(?))>0 OR instr(lower(body->>'$.name'), lower(?))>0 OR instr(lower(body->>'$.token'), lower(?))>0)",
     ];
     const bindings = [token, token, q, q, q];
@@ -79,8 +85,10 @@ export class RecordingRepository {
       conditions.push("body->>'$.kind'=?");
       bindings.push(filters.kind);
     }
+    if (filters.linked !== undefined) conditions.push(filters.linked ? "body->>'$.linked'=1" : "COALESCE(body->>'$.linked',0)=0");
     if (filters.from) {
-      conditions.push(date + '>=?');
+      conditions.push("COALESCE(body->>'$.endedAt', strftime('%Y-%m-%dT%H:%M:%fZ', " + date +
+        ", printf('+%f seconds', COALESCE(body->>'$.durationSeconds', 0))))>?");
       bindings.push(filters.from);
     }
     if (filters.to) {
@@ -106,12 +114,18 @@ export class RecordingRepository {
     this.db.prepare('INSERT OR REPLACE INTO recording_records VALUES (?, ?, ?)').run(kind, record.id, JSON.stringify(record));
   }
 
-  /** 在同一事务内保存一批录像计划。 */
-  savePlans(plans: Plan[]) {
-    const insert = this.db.prepare("INSERT INTO recording_records VALUES ('plan', ?, ?)");
-    this.transaction(/** 在同一事务内写入所有计划。 */ () => {
-      for (const plan of plans) insert.run(plan.id, JSON.stringify(plan));
-    });
+  /** 读取该源升级后开始的录像尝试或已索引文件。 */
+  linked<T>(kind: 'file' | 'attempt', token: string) {
+    return this.db.prepare("SELECT body FROM recording_records WHERE kind=? AND body->>'$.token'=? AND body->>'$.linked'=1")
+      .all(kind, token).map(row => JSON.parse(String(row.body)) as T);
+  }
+
+  /** 读取可自动回收的新版滚动文件。 */
+  rollingFiles(cutoff?: string) {
+    return this.db.prepare("SELECT body FROM recording_records WHERE kind='file' AND body->>'$.linked'=1 " +
+      "AND body->>'$.kind'='rolling' AND (? IS NULL OR body->>'$.endedAt'<=? OR body->>'$.deleting'=1) " +
+      "ORDER BY body->>'$.endedAt', id").all(cutoff ?? null, cutoff ?? null)
+      .map(row => JSON.parse(String(row.body)) as RecordingFile);
   }
 
   /** 原子保存录像片段及其所属任务的进度。 */

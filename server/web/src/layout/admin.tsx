@@ -90,7 +90,7 @@ export function AdminLayout(navigation: Navigation) {
   return (
     <div className="flex min-h-full">
       <div className="min-w-0 flex-1">
-        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-4 border-b bg-card page-gutter">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-1 sm:gap-3 border-b bg-card page-gutter">
           <NavLink to="/" aria-label="Baidi Server 首页" className="flex items-center gap-2.5 text-base font-semibold tracking-tight">
             <span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-ink"><ScanLine className="size-[17px]" /></span>
             {navigation.product}
@@ -100,6 +100,10 @@ export function AdminLayout(navigation: Navigation) {
             <span aria-current="page" className="truncate font-medium">{current?.label ?? 'Streams'}</span>
           </nav>
           <ThemeButton />
+          <nav aria-label="Main navigation" className="flex gap-1">
+            {navigation.pages.map(page => <Button key={page.to} asChild variant="ghost" size="sm"
+              className="aria-[current=page]:bg-accent"><NavLink to={page.to} end={page.to === '/'}>{page.label}</NavLink></Button>)}
+          </nav>
           <Button asChild variant="ghost" size="sm"><NavLink to="/settings/edges">Settings</NavLink></Button>
           {showLogout && <Button variant="ghost" size="icon" aria-label="退出登录" disabled={signingOut} onClick={() => void logout()}><LogOut aria-hidden /></Button>}
         </header>

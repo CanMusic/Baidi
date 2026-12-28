@@ -1,4 +1,5 @@
-import { mkdir, readdir, rmdir, stat, unlink } from 'node:fs/promises';
+import { ApiError } from '../core/http.js';
+import { mkdir, readdir, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type Attempt, type RecordingFile, RecordingRepository, type Session } from './repository.js';
 import type { RecordingMedia } from './media.js';
@@ -10,6 +11,9 @@ function ignoreMissing(error: NodeJS.ErrnoException) {
 }
 
 export class RecordingFiles {
+  private readonly holds = new Map<string, { file: string; expires: number }>();
+  private readonly readers = new Map<string, Set<AbortController>>();
+
   /** 绑定本机录像根目录、文件索引和媒体探测器，供片段入库与清理使用。 */
   constructor(readonly directory: string, private repo: RecordingRepository, private media: RecordingMedia,
     private logger: FastifyBaseLogger) {}
@@ -63,7 +67,8 @@ export class RecordingFiles {
       const file: RecordingFile = {
         id, attemptId: attempt.id, basename, token: attempt.token, sourceName: attempt.sourceName, kind: attempt.kind ?? null,
         name: attempt.sourceName + ' ' + createdAt.slice(0, 19).replace('T', ' '),
-        createdAt, durationSeconds, sizeBytes: metadata.size,
+        createdAt, endedAt: new Date(metadata.birthtime.getTime() + durationSeconds * 1000).toISOString(),
+        linked: attempt.linked, durationSeconds, sizeBytes: metadata.size,
         gapBefore: startedAt && startedAt < createdAt ? { startedAt, endedAt: createdAt } : undefined,
       };
       attempt = { ...attempt, gapStartedAt: undefined,
@@ -102,11 +107,56 @@ export class RecordingFiles {
       successor && { ...successor, previousAttemptId: undefined, gapStartedAt });
   }
 
+  /** 为正在传输的文件保留使用权，结束请求时释放。 */
+  acquire(file: RecordingFile) {
+    if (file.deleting) throw new ApiError(404, 'FILE_NOT_FOUND', 'Recording file not found.');
+    const controller = new AbortController();
+    const readers = this.readers.get(file.id) ?? new Set<AbortController>();
+    readers.add(controller);
+    this.readers.set(file.id, readers);
+    return { signal: controller.signal, release: () => {
+      readers.delete(controller);
+      if (!readers.size) this.readers.delete(file.id);
+    } };
+  }
+
+  /** 在一次回放中保护当前文件，切换时释放前一个片段。 */
+  hold(owner: string, file: RecordingFile) {
+    if (file.deleting) throw new ApiError(404, 'FILE_NOT_FOUND', 'Recording file not found.');
+    const now = Date.now();
+    this.expireHolds(now);
+    if (!this.holds.has(owner) && this.holds.size >= 4096) throw new ApiError(429, 'FILE_CAPACITY', 'Too many recording viewers.');
+    this.holds.set(owner, { file: file.id, expires: now + 95_000 });
+  }
+
+  /** 主动结束回放并释放在用文件。 */
+  release(owner: string) { this.holds.delete(owner); }
+
+  /** 判断自动清理能否删除该片段。 */
+  inUse(id: string) {
+    this.expireHolds(Date.now());
+    return Boolean(this.readers.get(id)?.size) || [...this.holds.values()].some(hold => hold.file === id);
+  }
+
+  /** 释放已离开或断线超过期限的播放占用。 */
+  private expireHolds(now: number) {
+    for (const [owner, hold] of this.holds) if (hold.expires <= now) this.holds.delete(owner);
+  }
+
   /** 移除指定录像记录。 */
   async remove(file: RecordingFile) {
+    this.repo.save('file', { ...file, deleting: true });
+    for (const reader of this.readers.get(file.id) ?? []) reader.abort();
+    for (const [owner, hold] of this.holds) if (hold.file === file.id) this.holds.delete(owner);
     await unlink(this.pathOf(file)).catch(ignoreMissing);
     this.repo.remove('file', file.id);
     if (!this.repo.get('attempt', file.attemptId)) await this.removeEmptyDirectory(join(this.directory, file.attemptId));
+  }
+
+  /** 删除录像尝试及尚未索引的尾段。 */
+  async removeAttempt(attempt: Attempt) {
+    await rm(this.directoryOf(attempt), { recursive: true, force: true });
+    this.repo.remove('attempt', attempt.id);
   }
 
   /** 清理已不含录像片段的临时目录。 */

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { CalendarDays, CircleDot, Film, Info, Square } from 'lucide-react'
+import { CalendarDays, CircleDot, Film, History, Info, Repeat2, Square } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { api } from '../api'
 import { Button } from '../ui/button'
@@ -7,15 +7,18 @@ import { Input } from '../ui/forms'
 import { IconButton } from '../ui/icon-button'
 import { StatusMark } from '../ui/status'
 import { Files } from './files'
-import { Plans } from './plans'
-import { matchesKeyword, recordingsPath, recordingsView, sessionLabels, type RecordingSession } from './model'
+import { Rolling } from './rolling'
+import { RecordingTimeline } from './timeline'
+import { matchesKeyword, recordingsPath, recordingsView, recordingKindLabels, sessionLabels, type RecordingSession } from './model'
 import { usePolledQuery } from '../hooks/use-polled-query.ts'
 import { cell, Confirm, ErrorNotice, RecordingTable, tablePageItems, timeLabel, useTablePage } from './shared'
 
 const tabs = [
   { id: 'sessions', title: 'Active', icon: CircleDot },
   { id: 'files', title: 'Files', icon: Film },
-  { id: 'plans', title: 'Schedules', icon: CalendarDays },
+  { id: 'timeline', title: 'Timeline', icon: CalendarDays },
+  { id: 'rolling', title: 'Rolling', icon: Repeat2 },
+  { id: 'history', title: 'History', icon: History },
 ] as const
 /** 展示正在进行或等待执行的录像会话。 */
 function Sessions({ token }: { token?: string }) {
@@ -33,9 +36,9 @@ function Sessions({ token }: { token?: string }) {
     </div>
     <ErrorNotice error={error} />
     <RecordingTable label="Active recordings" headings={['Stream', 'Type', 'Started at', 'Status', 'Actions']} total={sessions?.length} pagination={pagination}
-      emptyDescription={data ? 'Start a manual recording from Streams or add a schedule.' : undefined} empty={items?.length ? undefined : data ? 'No matching recording sessions' : 'Loading…'}>
+      emptyDescription={data ? 'Start a manual recording or enable rolling recording.' : undefined} empty={items?.length ? undefined : data ? 'No matching recording sessions' : 'Loading…'}>
       {items?.map(/** 显示会话状态和停止操作。 */ session => <tr key={session.id}>
-        <td className={cell + ' font-medium'}>{session.sourceName}</td><td className={cell}>{session.kind === 'manual' ? 'Manual' : 'Scheduled'}</td>
+        <td className={cell + ' font-medium'}>{session.sourceName}</td><td className={cell}>{recordingKindLabels[session.kind]}</td>
         <td className={cell}>{timeLabel(session.createdAt)}</td>
         <td className={cell}><div className="flex items-center gap-1"><StatusMark tone={session.status === 'recording' ? 'active' : 'neutral'}>{sessionLabels[session.status]}</StatusMark>
           {session.reason && <IconButton label={session.reason}><Info /></IconButton>}</div>
@@ -43,7 +46,7 @@ function Sessions({ token }: { token?: string }) {
         <td className={cell}><Button size="sm" variant="outline" onClick={() => setTarget(session)}><Square />Stop</Button></td>
       </tr>)}
     </RecordingTable>
-    {target && <Confirm title={target.kind === 'scheduled' ? 'Stop this scheduled recording' : 'Stop recording'} action="Stop" name={target.sourceName} onClose={() => setTarget(undefined)} onConfirm={/** 停止目标会话并刷新。 */ async () => { await api.stopRecording(target.id); refresh() }} />}
+    {target && <Confirm title={target.kind === 'rolling' ? 'Disable rolling recording' : 'Stop recording'} action="Stop" name={target.sourceName} onClose={() => setTarget(undefined)} onConfirm={/** 停止目标会话并刷新。 */ async () => { await api.stopRecording(target.id); refresh() }} />}
   </>
 }
 
@@ -63,8 +66,9 @@ export function RecordingsPage() {
       </nav>
       {token && <Button asChild variant="outline" size="sm"><Link to={recordingsPath(current)}>Clear filter · {token}</Link></Button>}
     </div>
-    {current === 'files' && <Files key={token} token={token} />}
-    {current === 'plans' && <Plans key={token} token={token} />}
+    {(current === 'files' || current === 'history') && <Files key={current + ':' + token} token={token} history={current === 'history'} />}
+    {current === 'rolling' && <Rolling key={token} token={token} />}
+    {current === 'timeline' && <RecordingTimeline key={token} token={token} />}
     {current === 'sessions' && <Sessions key={token} token={token} />}
   </>
 }

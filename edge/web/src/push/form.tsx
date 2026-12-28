@@ -4,7 +4,7 @@ import { Switch } from 'radix-ui'
 import { Button } from '../ui/button'
 import { Input } from '../ui/forms'
 import { IconButton } from '../ui/icon-button'
-import { api, messageOf, type PushSettings, type PushStatus } from '../api'
+import { messageOf, type PushSettings, type PushStatus } from '../api'
 import { pushFields, pushPayload } from './config'
 
 /** 显示可切换的布尔设置。 */
@@ -46,8 +46,11 @@ function ConnectionFields({ fields, update }: ConnectionFieldsProps) {
 }
 
 /** 编辑节点地址与认证配置。 */
-export function PushForm({ status, onSaved }: { status: PushStatus; onSaved: (status: PushStatus) => void }) {
+export function PushForm({ status, name, onSave }: {
+  status: PushStatus; name: string; onSave: (settings: PushSettings & { name: string; token?: string }) => Promise<void>
+}) {
   const [draft, setDraft] = useState<PushSettings>()
+  const [label, setLabel] = useState<string>()
   const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -65,7 +68,8 @@ export function PushForm({ status, onSaved }: { status: PushStatus; onSaved: (st
     setBusy(true)
     setError('')
     try {
-      onSaved(await api.push.saveConfig(pushPayload(fields, token)))
+      await onSave({ ...pushPayload(fields, token), name: (label ?? name).trim() })
+      setLabel(undefined)
       setToken('')
       setDraft(undefined)
     } catch (cause) {
@@ -77,6 +81,9 @@ export function PushForm({ status, onSaved }: { status: PushStatus; onSaved: (st
   return (
     <form onSubmit={save}>
       <fieldset disabled={busy} className="grid min-w-0 gap-4 rounded-lg border border-line bg-surface p-5 text-sm sm:grid-cols-2">
+        <label className="grid gap-2 sm:col-span-2">Cloud name
+          <Input value={label ?? name} maxLength={100} required onChange={event => setLabel(event.target.value)} />
+        </label>
         <ConnectionFields fields={fields} update={update} />
         <label className="grid min-w-0 gap-2">Edge ID
           <Input required={fields.enabled} value={fields.nodeId} onChange={event => update({ nodeId: event.target.value })} />
@@ -87,7 +94,7 @@ export function PushForm({ status, onSaved }: { status: PushStatus; onSaved: (st
         </label>
         <div className="flex items-center justify-end gap-3 sm:col-span-2">
           {error && <p role="alert" className="mr-auto text-danger">{error}</p>}
-          <Button type="submit" disabled={busy || (!draft && !token)}>{busy ? 'Saving…' : 'Save configuration'}</Button>
+          <Button type="submit" disabled={busy || (!draft && !token && label === undefined)}>{busy ? 'Saving…' : 'Save configuration'}</Button>
         </div>
       </fieldset>
     </form>
