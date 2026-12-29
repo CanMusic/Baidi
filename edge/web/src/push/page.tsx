@@ -40,7 +40,7 @@ export function PushPage() {
       </StatusMark>
       {current.active.map(token => <StatusMark key={token} tone="active">{token}</StatusMark>)}
     </div>}
-    <PushForm key={current.id} status={current} name={current.name} onSave={async settings => {
+    <PushForm key={current.id} status={current} name={current.name} onSave={/** 保存当前目标并重新拉取连接状态。 */ async settings => {
       const result = await api.push.saveTarget(current.id || undefined, settings)
       setSaved(result)
       setSelected(result.id)
@@ -48,7 +48,7 @@ export function PushPage() {
     }} />
     {current.id && <Grants key={current.id} id={current.id} />}
     {remove && <Confirm title="Remove Cloud" name={remove.name} action="Remove" onClose={() => setRemove(undefined)}
-      onConfirm={async () => { await api.push.removeTarget(remove.id); setSelected(undefined); setSaved(undefined); refresh() }} />}
+      onConfirm={/** 移除目标并清空当前选择。 */ async () => { await api.push.removeTarget(remove.id); setSelected(undefined); setSaved(undefined); refresh() }} />}
   </section>
 }
 
@@ -74,7 +74,7 @@ function Grants({ id }: { id: string }) {
     setBusy(true)
     setSaveError('')
     try {
-      const grants = items.map(item => changes?.get(item.token) ??
+      const grants = items.map(/** 合并本地勾选项和服务端授权。 */ item => changes?.get(item.token) ??
         { token: item.token, live: item.exported, playback: Boolean(item.playback) })
       setData(await api.push.saveTargetExports(id, grants.filter(item => item.live || item.playback), version))
       setChanges(undefined)
@@ -83,10 +83,10 @@ function Grants({ id }: { id: string }) {
     finally { setBusy(false) }
   }
 
-  useEffect(() => { if (!changes) refresh() }, [changes, refresh])
+  useEffect(/** 仅在没有未保存修改时刷新清单。 */ () => { if (!changes) refresh() }, [changes, refresh])
   return <section className="grid gap-3">
     <div className="flex justify-end gap-2">
-      {changes && <Button variant="outline" onClick={() => { setChanges(undefined); setVersion(undefined); setSaveError('') }}>Reset selection</Button>}
+      {changes && <Button variant="outline" onClick={/** 放弃本地改动和版本记录。 */ () => { setChanges(undefined); setVersion(undefined); setSaveError('') }}>Reset selection</Button>}
       <Button disabled={!changes || busy} onClick={() => void save()}>Save permissions</Button>
     </div>
     <ErrorNotice error={error || saveError} />
@@ -94,7 +94,7 @@ function Grants({ id }: { id: string }) {
       <table className="w-full min-w-[23rem] text-sm">
         <thead><tr className="border-b border-line bg-soft text-left"><th className="px-4 py-2">Stream</th><th className="p-2">Live</th><th className="p-2">Playback</th></tr></thead>
         <tbody className="divide-y divide-line">
-          {items.map(item => {
+          {items.map(/** 按源显示两项独立权限。 */ item => {
             const grant = changes?.get(item.token) ?? { token: item.token, live: item.exported, playback: Boolean(item.playback) }
             return <tr key={item.token}><td className="px-4 py-2"><span className="block font-medium">{item.name}</span>
               <span className="text-xs text-muted">{item.token}</span></td>

@@ -256,7 +256,7 @@ function configureLifecycle(app: FastifyInstance, cleanup: ReturnType<typeof app
     timer = setInterval(/** 避免上一轮未结束时重复刷新。 */ () => {
       if (polling) return;
       polling = true;
-      void engine.sync({ trigger: 'periodic' }).then(async () => { await distribution?.sync(); push?.refresh(); })
+      void engine.sync({ trigger: 'periodic' }).then(/** 引擎刷新后同步分发和推流状态。 */ async () => { await distribution?.sync(); push?.refresh(); })
         .then(/** 成功刷新后记录故障恢复。 */ () => {
           const restored = pollingFaults.recover('poll');
           if (restored) app.log.info({ event: 'stream.poll.recovered', ...restored }, 'Stream status polling recovered');

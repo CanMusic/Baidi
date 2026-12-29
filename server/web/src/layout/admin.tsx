@@ -101,7 +101,7 @@ export function AdminLayout(navigation: Navigation) {
           </nav>
           <ThemeButton />
           <nav aria-label="Main navigation" className="flex gap-1">
-            {navigation.pages.map(page => <Button key={page.to} asChild variant="ghost" size="sm"
+            {navigation.pages.map(/** 生成管理页面导航入口。 */ page => <Button key={page.to} asChild variant="ghost" size="sm"
               className="aria-[current=page]:bg-accent"><NavLink to={page.to} end={page.to === '/'}>{page.label}</NavLink></Button>)}
           </nav>
           <Button asChild variant="ghost" size="sm"><NavLink to="/settings/edges">Settings</NavLink></Button>

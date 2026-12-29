@@ -12,12 +12,12 @@ from playback import Api
 from webdriver import eventually
 
 
-def fixture(path, codec):
+def fixture(path, codec, bframes=0):
     """生成短视频源，供循环和转码检查使用。"""
     subprocess.run([
         'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi',
         '-i', 'testsrc2=size=320x180:rate=15', '-t', '3', '-c:v', codec,
-        '-pix_fmt', 'yuv420p', '-g', '15', str(path),
+        '-pix_fmt', 'yuv420p', '-g', '15', '-bf', str(bframes), str(path),
     ], check=True)
 
 
@@ -46,8 +46,10 @@ def check(args):
     address = 'rtsp://' + args.rtsp + '/' + token
     with tempfile.TemporaryDirectory() as directory:
         first, second = [Path(directory, filename) for filename in ('compatible.mp4', 'convert.mp4')]
+        reordered = Path(directory, 'reordered.mp4')
         fixture(first, 'libx264')
         fixture(second, 'mpeg4')
+        fixture(reordered, 'libx264', 2)
         upload(api, token, first.read_bytes())
         try:
             assert api.call(route)['sourceType'] == 'mp4'
@@ -63,10 +65,11 @@ def check(args):
 
             upload(api, token, b'damaged mp4', replace=True, expected=422)
             subprocess.run(ffmpeg(address, 1), check=True, timeout=12)
-            upload(api, token, second.read_bytes(), replace=True, expected=200)
-            result = subprocess.check_output(['ffprobe', '-v', 'error', '-rtsp_transport', 'tcp', '-timeout', '4000000',
-                                              '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', address], timeout=12)
-            assert result.strip() == b'h264', result
+            for video in [second, reordered]:
+                upload(api, token, video.read_bytes(), replace=True, expected=200)
+                result = subprocess.check_output(['ffprobe', '-v', 'error', '-rtsp_transport', 'tcp', '-timeout', '4000000',
+                                                  '-show_entries', 'stream=codec_name,has_b_frames', '-of', 'csv=p=0', address], timeout=12)
+                assert result.strip() == b'h264,0', result
             print('失败替换保留旧视频，转码替换保持 Token 并输出 H.264', flush=True)
 
             api.call('settings/rtsp', 'PUT', {'host': '', 'username': 'viewer', 'password': 'test-password'})

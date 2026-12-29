@@ -181,7 +181,7 @@ class TargetConnection {
         if (!job.running) this.stop(id);
         else job.retention ??= setTimeout(() => this.stop(id), 60000).unref();
       }
-      this.retry = setTimeout(() => { this.legacy = false; this.connect(); }, this.delay).unref();
+      this.retry = setTimeout(/** 重新连接时优先协商新版协议。 */ () => { this.legacy = false; this.connect(); }, this.delay).unref();
       this.delay = Math.min(this.delay * 2, 15000);
     });
   }
@@ -202,7 +202,7 @@ class TargetConnection {
   refresh(changed?: string) {
     this.remote.revalidate();
     const { grants } = this.store.exports(this.id);
-    const sources = grants.flatMap(({ token, live, playback, playbackVersion }) => {
+    const sources = grants.flatMap(/** 合并授权和当前源状态并过滤失效项。 */ ({ token, live, playback, playbackVersion }) => {
       const stream = this.streams.get(token);
       if (!stream || stream.deleting) return [];
       if (this.legacy && (!stream.enabled || !live)) return [];

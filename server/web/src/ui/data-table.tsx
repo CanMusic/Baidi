@@ -87,11 +87,11 @@ export function DataTable<T>({ rows, cols, rowKey, pageSize = 20, empty = 'No ma
   const pagination = { pageSize: paging.pageSize, pageIndex: paging.resetKey === resetKey ? paging.pageIndex : 0 }
   const lastPage = Math.max(0, Math.ceil(rows.length / pagination.pageSize) - 1)
   const currentPagination = { ...pagination, pageIndex: Math.min(lastPage, pagination.pageIndex) }
-  const columns: ColumnDef<T>[] = cols.map(/** Convert display columns into TanStack columns。 */ ({ key, title, sort }) => ({
+  const columns: ColumnDef<T>[] = cols.map(/** 将页面列定义转换为表格列。 */ ({ key, title, sort }) => ({
     id: key,
     header: title,
     /** Pass each row to the custom sorter。 */
-    accessorFn: (row) => row,
+    accessorFn: /** 保留整行供自定义排序使用。 */ (row) => row,
     enableSorting: Boolean(sort),
     sortingFn: sort ? (a, b) => sort(a.original, b.original) : undefined,
     sortDescFirst: false,
@@ -118,7 +118,7 @@ export function DataTable<T>({ rows, cols, rowKey, pageSize = 20, empty = 'No ma
   /** 记录各列自然宽度，用于恢复列宽。 */
   function getInitialWidths(): ColumnSizingState {
     initialWidths.current ??= Object.fromEntries(
-      Array.from(tableContainer.current?.querySelectorAll<HTMLElement>('th[data-column]') ?? [], /** Measure the current header width。 */ (header) => [
+      Array.from(tableContainer.current?.querySelectorAll<HTMLElement>('th[data-column]') ?? [], /** 按最小宽度限制表头初始尺寸。 */ (header) => [
         header.getAttribute('data-column')!,
         Math.max(MIN_COLUMN_WIDTH, Math.round(header.getBoundingClientRect().width)),
       ]),
@@ -137,9 +137,9 @@ export function DataTable<T>({ rows, cols, rowKey, pageSize = 20, empty = 'No ma
       <Table aria-label={label} aria-busy={pending} className={hasCustomWidths ? 'table-fixed' : undefined} style={hasCustomWidths ? { width: table.getTotalSize() } : undefined}>
         {hasCustomWidths && <colgroup>{table.getVisibleLeafColumns().map((column) => <col key={column.id} style={{ width: column.getSize() }} />)}</colgroup>}
         <thead className="bg-soft/60">
-          {table.getHeaderGroups().map(/** Render the header group。 */ (group) => (
+          {table.getHeaderGroups().map(/** 生成每一组表头。 */ (group) => (
             <tr key={group.id}>
-              {group.headers.map(/** Render sorting controls and resize handles。 */ (header) => {
+              {group.headers.map(/** 绘制排序和列宽调整控件。 */ (header) => {
                 const column = header.column
                 const sort = column.getIsSorted()
                 const SortIcon = sort === 'asc' ? ArrowUp : sort === 'desc' ? ArrowDown : ArrowUpDown

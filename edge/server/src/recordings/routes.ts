@@ -12,7 +12,7 @@ import type { Recordings } from './service.js';
 
 type Id = { Params: { id: string } };
 const base = '/api/recordings';
-/** 注册录像会话、计划及文件访问接口。 */
+/** 注册录像会话、滚动开关及文件访问接口。 */
 export function recordingRoutes(app: FastifyInstance, recordings: Recordings) {
   /** 按来源查询录像会话。 */
   app.get(base + '/sessions', async request => {
@@ -72,7 +72,7 @@ function fileRoutes(app: FastifyInstance, recordings: Recordings) {
     return reply.code(204).send();
   });
   /** 取得或延长当前本地播放器对文件的占用。 */
-  app.post<Id>(base + '/files/:id/hold', async request => recordings.serial(async () => {
+  app.post<Id>(base + '/files/:id/hold', async request => recordings.serial(/** 在清理任务开始前登记本地播放占用。 */ async () => {
     const { owner = randomUUID() } = fields(request.body ?? {});
     if (typeof owner !== 'string' || !/^[a-f0-9-]{36}$/.test(owner)) invalid('Invalid playback identifier.');
     files.hold('local:' + owner, requireFile(request.params.id));
@@ -86,7 +86,7 @@ function fileRoutes(app: FastifyInstance, recordings: Recordings) {
   app.route<Id>({ method: ['GET', 'HEAD'], url: base + '/files/:id/content', exposeHeadRoute: false,
     /** 处理文件读取和分段响应。 */
     async handler(request, reply) {
-      const { file, lease } = await recordings.serial(async () => {
+      const { file, lease } = await recordings.serial(/** 检查文件状态并取得读取权。 */ async () => {
         const file = requireFile(request.params.id);
         return { file, lease: files.acquire(file) };
       });

@@ -79,12 +79,12 @@ export class RemoteRecordings {
     }
     const read = { socket, token, version, abort: new AbortController() };
     this.pending.set(requestId, read);
-    void this.read(requestId, read, input).catch(error => {
+    void this.read(requestId, read, input).catch(/** 仅向仍在等待的请求报告读取错误。 */ error => {
       if (this.pending.get(requestId) === read) {
         const status = error instanceof ApiError ? error.status : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 503;
         this.send({ type: 'recordings.error', requestId, status });
       }
-    }).finally(() => {
+    }).finally(/** 回收已结束的传输并避免影响重试。 */ () => {
       if (this.pending.get(requestId) === read) this.cancel(requestId, read);
     });
     return true;
@@ -111,7 +111,7 @@ export class RemoteRecordings {
         (rawRange !== undefined && (typeof rawRange !== 'string' || rawRange.length > 100)) ||
         typeof uploadToken !== 'string' || !secret.test(uploadToken)) throw new ApiError(400, 'INVALID_INPUT', 'Invalid recording read.');
     const { repo, files } = this.recordings!;
-    const { file, lease } = await this.recordings!.serial(async () => {
+    const { file, lease } = await this.recordings!.serial(/** 在取得文件前复核权限和录像归属。 */ async () => {
       pending.abort.signal.throwIfAborted();
       if (!this.allowed(pending.token, pending.version)) throw new ApiError(403, 'PLAYBACK_DENIED', 'Recording permission revoked.');
       const file = repo.get<RecordingFile>('file', fileId);
@@ -161,10 +161,11 @@ export class RemoteRecordings {
   private waitForCloud(pending: Pending, signal: AbortSignal, meta: object) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     deadline.throwIfAborted();
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<void>(/** 收到接收确认前暂停首块上传。 */ (resolve, reject) => {
+      /** 超时或撤权时停止等待。 */
       const abort = () => reject(deadline.reason);
       deadline.addEventListener('abort', abort, { once: true });
-      pending.acknowledge = () => {
+      pending.acknowledge = /** 确认接收后解除超时监听。 */ () => {
         deadline.removeEventListener('abort', abort);
         pending.acknowledge = undefined;
         resolve();
@@ -190,12 +191,12 @@ export class RemoteRecordings {
 function put(config: PushConfig, id: string, offset: number, token: string, data: Buffer, signal: AbortSignal) {
   const url = new URL(config.url + '/api/push/recordings/' + id + '/' + offset);
   const transport = url.protocol === 'https:' ? https : http;
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void>(/** 用当前目标的证书策略发送一个字节块。 */ (resolve, reject) => {
     const output = transport(url, {
       method: 'PUT', rejectUnauthorized: !config.ignoreCertificateErrors,
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream', 'content-length': data.length },
-    }, response => {
+    }, /** 检查 Cloud 是否完整接收文件块。 */ response => {
       response.resume();
       if (response.statusCode === 204) resolve();
       else reject(new Error('Cloud rejected the recording block'));

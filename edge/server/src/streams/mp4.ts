@@ -15,13 +15,13 @@ const exec = promisify(execFile);
 const generated = /^[a-f0-9-]{36}\.(?:mp4|upload|convert)$/;
 
 type Probe = {
-  streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string; disposition?: { attached_pic?: number } }>;
+  streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string; has_b_frames?: number; disposition?: { attached_pic?: number } }>;
   format?: { duration?: string; format_name?: string };
 };
 
 /** 接收、校验和转换 MP4，提交前保留现有媒体引用。 */
 export class Mp4Files {
-  private pending = false;
+  private pending?: { token: string; controller: AbortController; task: Promise<unknown> };
 
   /** 绑定文件目录和保留空间设置。 */
   constructor(private readonly directory: string, private readonly store: StreamStore,
@@ -36,10 +36,28 @@ export class Mp4Files {
     }
   }
 
-  /** 先完成上传、校验和必要的转码，再通过回调提交视频源。 */
-  async save<T>(source: Readable, size: number, signal: AbortSignal, commit: (file: string) => Promise<T>) {
+  /** 删除源时先终止同一源的替换任务，等待临时文件回收。 */
+  async cancel(token: string) {
+    const active = this.pending;
+    if (!active || active.token !== token) return;
+    active.controller.abort(new ApiError(409, 'STREAM_CHANGED', 'The MP4 stream is being deleted.'));
+    await active.task.catch(() => {});
+  }
+
+  /** 同一时刻只允许一次导入，防止重复占用剩余空间。 */
+  async save<T>(token: string, source: Readable, size: number, controller: AbortController, commit: (file: string) => Promise<T>) {
     if (this.pending) throw new ApiError(409, 'MEDIA_BUSY', 'Another MP4 import is running.');
-    this.pending = true;
+    const task = this.importFile(source, size, controller.signal, commit);
+    this.pending = { token, controller, task };
+    try {
+      return await task;
+    } finally {
+      this.pending = undefined;
+    }
+  }
+
+  /** 先完成上传、校验和必要的转码，再通过回调提交视频源。 */
+  private async importFile<T>(source: Readable, size: number, signal: AbortSignal, commit: (file: string) => Promise<T>) {
     const id = randomUUID();
     const staging = id + '.upload';
     const converted = id + '.convert';
@@ -55,21 +73,18 @@ export class Mp4Files {
       return result;
     } catch (error) {
       this.logger.warn({ event: 'mp4.import.failed', exception: diagnostic(error) }, 'Could not import MP4 source');
+      signal.throwIfAborted();
       if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw this.noSpace();
       throw error;
     } finally {
-      try {
-        await Promise.all([this.remove(staging), this.remove(converted), ...(committed ? [] : [this.remove(file)])]);
-      } finally {
-        this.pending = false;
-      }
+      await Promise.all([this.remove(staging), this.remove(converted), ...(committed ? [] : [this.remove(file)])]);
     }
   }
 
   /** 清理工具生成的文件，缺失的文件视为已清理。 */
   async remove(file: string) {
     if (!generated.test(file)) return;
-    await unlink(join(this.directory, file)).catch((error: NodeJS.ErrnoException) => {
+    await unlink(join(this.directory, file)).catch(/** 允许重复清理已经删除的文件。 */ (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });
   }
@@ -89,6 +104,7 @@ export class Mp4Files {
     if (size > await this.capacity()) throw this.noSpace();
     let received = 0;
     const limit = new Transform({
+      /** 逐块核对上传总量和声明长度。 */
       transform(chunk: Buffer, _encoding, callback) {
         received += chunk.length;
         callback(received > size ? new ApiError(400, 'INVALID_MEDIA_LENGTH', 'MP4 upload length does not match.') : null, chunk);
@@ -107,7 +123,7 @@ export class Mp4Files {
     try {
       await exec('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', this.path(staging),
         '-map', '0:V:0', '-map', '0:a:0?', '-c:v', video ? 'copy' : 'libx264',
-        ...(!video ? ['-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-pix_fmt', 'yuv420p', '-preset', 'fast'] : []),
+        ...(!video ? ['-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-pix_fmt', 'yuv420p', '-bf', '0', '-preset', 'fast'] : []),
         '-c:a', audio ? 'copy' : 'aac', '-fs', String(capacity), '-movflags', '+faststart', '-f', 'mp4', this.path(converted)],
       { signal, killSignal: 'SIGKILL' });
     } catch {
@@ -126,14 +142,16 @@ export class Mp4Files {
   private async inspect(file: string, signal: AbortSignal) {
     try {
       const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries',
-        'stream=codec_type,codec_name,pix_fmt:stream_disposition=attached_pic:format=format_name,duration', '-of', 'json', this.path(file)],
+        'stream=codec_type,codec_name,pix_fmt,has_b_frames:stream_disposition=attached_pic:format=format_name,duration', '-of', 'json', this.path(file)],
       { signal, timeout: 10_000, killSignal: 'SIGKILL' });
       const probe = JSON.parse(stdout) as Probe;
       const video = probe.streams?.find(item => item.codec_type === 'video' && !item.disposition?.attached_pic);
       const audio = probe.streams?.find(item => item.codec_type === 'audio');
       const duration = Number(probe.format?.duration);
       if (!video || !probe.format?.format_name?.split(',').includes('mp4') || !Number.isFinite(duration) || duration <= 0) throw new Error('Invalid MP4');
-      return { video: video.codec_name === 'h264' && video.pix_fmt === 'yuv420p', audio: !audio || audio.codec_name === 'aac', duration };
+      // go2rtc 用相邻 RTP 时间戳之差计算 MSE 帧时长。B 帧重排会让时间戳回退。
+      const compatible = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p' && video.has_b_frames === 0;
+      return { video: compatible, audio: !audio || audio.codec_name === 'aac', duration };
     } catch {
       signal.throwIfAborted();
       throw new ApiError(422, 'INVALID_MP4', 'Could not read a usable MP4 video.');

@@ -6,7 +6,7 @@ export function invalid(message: string): never {
   throw new ApiError(400, 'INVALID_INPUT', message);
 }
 
-/** 校验并提取录像计划字段。 */
+/** 校验并提取录像请求字段。 */
 export function fields(input: unknown) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('The request body must be a JSON object.');
   return input as Record<string, unknown>;
@@ -20,7 +20,7 @@ export function nameOf(value: unknown) {
   return value.trim();
 }
 
-/** 校验计划关联的视频源标识。 */
+/** 校验录像关联的视频源标识。 */
 export function tokenOf(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) invalid('Invalid stream token.');
   return value;

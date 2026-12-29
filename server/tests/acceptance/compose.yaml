@@ -4,17 +4,19 @@ services:
     build:
       context: ../../../edge
       dockerfile: deploy/Dockerfile
-    env_file: !reset []
+    init: true
+    stop_grace_period: 35s
     environment:
       AUTH_ENCRYPTION_KEY: ${AUTH_ENCRYPTION_KEY:?请生成验收用的加密密钥}
       WEBRTC_CANDIDATE: 127.0.0.1:18555
-    ports: !override
+    ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:18555:8555/tcp"
       - "127.0.0.1:18555:8555/udp"
-    volumes: !override
+    volumes:
       - /data
       - /recordings
+      - /media
 
   mediamtx:
     image: bluenviron/mediamtx:1.21.3

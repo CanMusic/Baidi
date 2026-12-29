@@ -2,15 +2,15 @@
 
 Baidi 由两个可以独立运行的工程组成。
 
-- `edge/` 运行内网服务，负责 ONVIF/RTSP 视频源、实时播放、录像、设备监控和向 Server 推流。
-- `server/` 运行公网服务，负责 Edge 节点、上传媒体、HLS 播放和第三方直播 API。跨端验收测试和部署辅助配置也由 Server 工程管理。
+- `edge/` 运行内网服务，负责 ONVIF、RTSP 和 MP4 视频源、视频墙、RTSP 分发、录像、设备监控和向多个 Server 推流。
+- `server/` 运行公网服务，负责 Edge 节点、直播上传、HLS 播放、远程录像回放和第三方 API。跨端验收测试和部署辅助配置也由 Server 工程管理。
 
 ## Edge
 
 ```sh
 cd edge
 cp deploy/.env.example .env
-pnpm install
+pnpm run setup
 pnpm run typecheck
 pnpm run build
 pnpm run dev

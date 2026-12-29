@@ -26,7 +26,7 @@ export function DistributionForm() {
     finally { setBusy(false) }
   }
   return <form className="mt-5 grid max-w-3xl gap-4 rounded-xl border border-line bg-surface p-5 sm:p-6"
-    onSubmit={event => { event.preventDefault(); void save(fields) }}>
+    onSubmit={/** 提交主机和凭据并阻止页面跳转。 */ event => { event.preventDefault(); void save(fields) }}>
     <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">RTSP distribution</h2>
       <StatusMark tone={data.ready ? 'active' : 'bad'}>{data.ready ? 'Available' : 'Unavailable'}</StatusMark>
     </div>

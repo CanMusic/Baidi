@@ -50,7 +50,7 @@ function Sessions({ token }: { token?: string }) {
   </>
 }
 
-/** 根据路由切换录像会话、文件和计划视图。 */
+/** 根据路由切换录像会话、文件、时间轴和滚动设置。 */
 export function RecordingsPage() {
   const [params] = useSearchParams()
   const { view } = useParams()

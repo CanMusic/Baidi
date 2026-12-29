@@ -115,10 +115,10 @@ export class RecordingRelay {
     }
     const id = randomUUID();
     const token = randomBytes(32).toString('hex');
-    return new Promise<unknown>((resolve, reject) => {
+    return new Promise<unknown>(/** 登记待处理的录像请求及超时处理。 */ (resolve, reject) => {
       const read: Pending = { id, token, peer, sourceId: source.id, nodeId: source.nodeId, resolve, reject, usable, signal,
         method: (fields as { method?: Pending['method'] }).method, offset: 0, writing: false, abort: new AbortController(),
-        cancel: () => this.finish(read, errorFor(503)) };
+        cancel: /** 读取方离开时终止上游请求。 */ () => this.finish(read, errorFor(503)) };
       this.pending.set(id, read);
       signal.addEventListener('abort', read.cancel, { once: true });
       this.timeout(read, 10_000);

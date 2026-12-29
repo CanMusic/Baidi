@@ -30,7 +30,7 @@ def check_source_recovery(browser, api, fixture, args, token):
             existing = {clip["id"] for clip in clips()}
             started = time.monotonic()
             fixture.stop("av")
-            eventually("播放器在 60 秒内显示离线", lambda: "离线" in (player_status(browser) or ""), timeout=60)
+            eventually("播放器在 60 秒内显示离线", lambda: "offline" in (player_status(browser) or "").lower(), timeout=60)
             offline_elapsed = time.monotonic() - started
             time.sleep(max(0, outage_seconds - (time.monotonic() - started)))
             fixture.start("av")
@@ -82,7 +82,7 @@ def check_player_recovery(browser, api, token, mode):
         started = time.monotonic()
         simulate_network(browser, True)
         try:
-            eventually("原播放器离线", lambda: "离线" in (player_status(browser) or ""), timeout=25)
+            eventually("原播放器离线", lambda: "offline" in (player_status(browser) or "").lower(), timeout=25)
             time.sleep(max(0, 30 - (time.monotonic() - started)))
             api.call(f"live/sessions/{session['id']}/keepalive", "POST", authorization=bearer)
             # Wait through the server's two heartbeat intervals before attempting to take over.
@@ -91,7 +91,7 @@ def check_player_recovery(browser, api, token, mode):
             browser.request("POST", "/window", {"handle": other})
             try:
                 browser.navigate(session["url"])
-                eventually("另一个播放器不能接管会话", lambda: player_status(browser) == "播放失败", timeout=15)
+                eventually("另一个播放器不能接管会话", lambda: player_status(browser) == "Playback failed", timeout=15)
             finally:
                 browser.request("DELETE", "/window")
                 browser.request("POST", "/window", {"handle": original})

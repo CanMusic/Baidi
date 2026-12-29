@@ -72,7 +72,6 @@ async function fixture(t, { inspectFile, ...limits } = {}) {
   const create = (entry = camera) => call('POST', '/api/streams', entry);
   const record = (token = 'camera') => call('POST', base + '/sessions', { token });
   const stop = id => call('POST', base + '/sessions/' + id + '/stop');
-  const savePlan = (overrides = {}) => call('POST', base + '/plans', { token: 'camera', name: '旧计划', enabled: true, days: [1], startTime: '23:00', endTime: '01:00', ...overrides });
   const rolling = (enabled = true, tokens = ['camera']) => call('PUT', base + '/rolling', { tokens, enabled });
   const remove = async (token = 'camera') => {
     const path = '/api/streams/' + token;

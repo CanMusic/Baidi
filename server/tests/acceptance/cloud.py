@@ -41,7 +41,7 @@ def watching(lab, browser, camera, size):
             stop.set()
             renewal.result()
         browser.execute("document.querySelector('button[aria-label=停止]').click()")
-        eventually("播放器停止", lambda: player_status(browser) == "已停止")
+        eventually("播放器停止", lambda: player_status(browser) == "Stopped")
         browser.frame()
         browser.navigate("about:blank")
         eventually("主动停止后回收上游", lambda: not lab.readers(camera), timeout=20)
@@ -60,7 +60,7 @@ def recover(lab, browser, component, duration):
     stopped = time.monotonic()
     print(f"{component} 已中断，等待 {duration} 秒", flush=True)
     try:
-        eventually("60 秒内提示离线", lambda: "离线" in (player_status(browser) or ""),
+        eventually("60 秒内提示离线", lambda: "offline" in (player_status(browser) or "").lower(),
                    timeout=max(1, 60 - (time.monotonic() - started)))
         offline = time.monotonic() - started
         assert offline <= 60

@@ -20,7 +20,7 @@ export class Distribution {
   /** 打开独立设置表，确保读取普通设置时不会返回密码。 */
   constructor(database: string, private readonly key: Buffer, private readonly engine: string,
     private readonly streams: StreamStore, private readonly logger: FastifyBaseLogger) {
-    this.db = openDatabase(database, db => db.exec(`
+    this.db = openDatabase(database, /** 初始化唯一的全局分发配置。 */ db => db.exec(`
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS rtsp_distribution (
         id INTEGER PRIMARY KEY CHECK(id=1), host TEXT NOT NULL, username TEXT NOT NULL, encrypted BLOB NOT NULL
@@ -63,10 +63,10 @@ export class Distribution {
 
   /** 合并同步调用，按顺序更新授权和连接统计。 */
   sync() {
-    this.queue = this.queue.then(async () => {
+    this.queue = this.queue.then(/** 按提交顺序发送快照并更新客户端统计。 */ async () => {
       try {
         const { username } = this.settings();
-        const sources = Object.fromEntries(this.streams.all().filter(stream => stream.enabled).map(stream => [stream.token, engineName(stream)]));
+        const sources = Object.fromEntries(this.streams.all().filter(stream => stream.enabled && !stream.deleting).map(stream => [stream.token, engineName(stream)]));
         const result = await this.send({ username, password: this.password(username), sources });
         const clients = new Map<string, Client[]>();
         for (const client of result) {
@@ -99,9 +99,9 @@ export class Distribution {
 
   /** 注册管理员设置和地址复制接口。 */
   routes(app: FastifyInstance) {
-    app.get('/api/settings/rtsp', async () => this.settings());
-    app.put('/api/settings/rtsp', async request => this.save(jsonObject(request.body)));
-    app.get<{ Params: { token: string }; Querystring: { credentials?: string } }>('/api/streams/:token/distribution', async (request, reply) => {
+    app.get('/api/settings/rtsp', /** 读取公开设置和同步状态。 */ async () => this.settings());
+    app.put('/api/settings/rtsp', /** 校验并保存管理员提交的凭据。 */ async request => this.save(jsonObject(request.body)));
+    app.get<{ Params: { token: string }; Querystring: { credentials?: string } }>('/api/streams/:token/distribution', /** 按需组装完整地址并禁止缓存。 */ async (request, reply) => {
       const stream = this.streams.require(request.params.token);
       const { host, username } = this.settings();
       const hostname = host || new URL(request.protocol + '://' + request.host).hostname;

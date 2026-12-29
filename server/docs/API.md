@@ -28,17 +28,18 @@ REST、播放页面和 WebSocket 使用同一个 HTTP 或 HTTPS 源。以下路�
 
 | 方法和路径 | 用途 |
 | --- | --- |
-| `GET /api/streams` | 查询本机视频源。结果按收藏优先、名称升序排列，再按页返回 `items`、`total`、`page`、`pageSize`。默认每页 20 条。 |
-| `GET /api/streams/config/export` | 导出全部本机视频源配置，返回 `{version: 1, streams}`。 |
+| `GET /api/streams` | 查询本机视频源。服务先按在线、离线、未知、停用分组。各组按收藏优先、名称升序排列，再按页返回 `items`、`total`、`page`、`pageSize`。默认每页 20 条。 |
+| `GET /api/streams/config/export` | 导出可迁移的 RTSP 源配置，跳过 MP4 和删除中的源，返回 `{version: 1, streams}`。 |
 | `POST /api/streams` | 创建视频源。 |
 | `GET /api/streams/:token` | 查询视频源。 |
 | `PUT /api/streams/:token` | 更新视频源。只传需要修改的字段。 |
-| `DELETE /api/streams/:token` | 删除视频源。成功时返回 `204`。 |
+| `GET /api/streams/:token/deletion` | 返回当前源的 `createdAt`、确认值 `confirmation`、关联文件数 `count` 和总字节数 `sizeBytes`。 |
+| `DELETE /api/streams/:token` | 提交本次预览的 `{"confirmation":"…"}`。确认缺失或过期返回 `409`。清理完成返回 `204`，此时可以重用 Token。 |
 | `POST /api/streams/:token/test` | 对 RTSP 源执行一次连接测试。可选传入 `rtspUrl` 或 `transport`，测试编辑中的地址。 |
 | `GET /api/streams/:token/status` | 查询状态与当时可获取的媒体信息。执行查询不会开始拉流。 |
 | `GET /api/system/status` | 查询管理状态、宿主机指标、录像盘容量和软件版本。 |
 
-导出条目包含 `token`、`name`、`rtspUrl`、`enabled`、`transport` 和 `pullMode`。其中 `rtspUrl` 保留认证信息。管理端在校验 JSON 格式后逐条调用创建接口。重复 Token 返回 `409 TOKEN_EXISTS`，其他条目继续处理。
+导出条目包含 `token`、`name`、`rtspUrl`、`enabled`、`transport`、`pullMode` 和可选的 `rollingEnabled`。其中 `rtspUrl` 保留认证信息。管理端在校验 JSON 格式后逐条调用创建接口。重复 Token 返回 `409 TOKEN_EXISTS`，其他条目继续处理。
 
 使用 `q` 搜索本地源的名称、Token 和 RTSP 地址。使用 `favorite` 筛选收藏状态。启用、拉流和录像状态参数 `enabled`、`state`、`recordingState` 用于本地源。使用 `page` 和 `pageSize` 分页。
 
@@ -117,7 +118,7 @@ REST、播放页面和 WebSocket 使用同一个 HTTP 或 HTTPS 源。以下路�
 | `PATCH /api/settings` | 更新提交的字段。校验失败时返回 `400`，整批更新不生效。成功时返回设置快照。 |
 | `POST /api/settings/reset` | 恢复并保存所有内置默认值。返回设置快照。 |
 
-设置字段为 `publicUrl`、`timeZone`、`segmentSeconds`、`minFreeBytes`、`perSourceLimit` 和 `totalLimit`。`publicUrl` 接受 HTTP 或 HTTPS 源地址，也可用 `null` 清除。`timeZone` 接受 IANA 时区名称。其余字段为整数，`minFreeBytes` 最小为 0，其他数值最小为 1。
+设置字段为 `publicUrl`、`timeZone`、`segmentSeconds`、`minFreeBytes`、`perSourceLimit`、`totalLimit` 和 `retentionDays`。`publicUrl` 接受 HTTP 或 HTTPS 源地址，也可用 `null` 清除。`timeZone` 接受 IANA 时区名称。其余字段为整数。`minFreeBytes` 和 `totalLimit` 最小为 0。新实例的 `totalLimit` 默认值为 0，表示全局不限路数。升级保留已保存的上限。`retentionDays` 范围为 1 至 36500 天，默认 1 天。`segmentSeconds` 只控制手动录像分段。手动分段秒数和单源路数最小为 1。
 
 `publicUrl` 用于生成对外播放链接。管理端的反向代理认证地址由部署变量 `PUBLIC_URL` 配置。系统首次创建设置记录时，可以用部署地址初始化 `publicUrl`。
 
@@ -129,51 +130,49 @@ REST、播放页面和 WebSocket 使用同一个 HTTP 或 HTTPS 源。以下路�
 | --- | --- |
 | `GET /sessions?token=CAM01` | 返回有效会话的 `items`。可省略 `token`。 |
 | `POST /sessions` | 提交 `{"token":"CAM01"}` 开始手动录像。返回 `201`。该源已有有效手动会话时返回 `409 MANUAL_RECORDING_EXISTS`。达到并发上限时返回 `409 RECORDING_CAPACITY`。源已禁用时返回 `403`。 |
-| `POST /sessions/:id/stop` | 停止一路录像。计划录像只停止当前时段。返回 `204`。 |
-| `GET /plans` | 返回计划 `items` 和部署时区 `timeZone`。 |
-| `POST /plans`、`PUT /plans/:id` | 创建或替换计划。分别返回 `201` 或 `200`。 |
-| `PATCH /plans/:id` | 只接受 `{"enabled":true}` 或 `{"enabled":false}`。返回 `200` 和更新后的计划。 |
-| `POST /plans/batch` | 使用同一规则为多个视频源创建独立计划。返回 `201` 和 `items`。 |
-| `DELETE /plans/:id` | 删除计划并停止关联录像。返回 `204`。 |
+| `POST /sessions/:id/stop` | 停止一路录像。停止滚动会话时同时关闭该源的滚动开关。返回 `204`。 |
+| `PUT /rolling` | 提交 `{"tokens":["CAM01","CAM02"],"enabled":true}`。一次最多选择 1000 路。全部通过校验后一起保存。 |
+| `POST /files/:id/hold` | 首次传空对象，随后用返回的 `owner` 每 30 秒续期，保护使用中的文件。 |
+| `DELETE /holds/:owner` | 释放本地回放占用。 |
 | `GET /files?q=&token=CAM01&kind=manual&from=2026-01-02T03:00:00Z&to=2026-01-02T04:00:00Z&page=1&pageSize=20` | 按显示名称、源名称或 Token 搜索。可组合视频源、录像类型及时间范围。返回 `items`、`total`、`page` 和 `pageSize`。 |
 | `PATCH /files/:id` | 提交 `{"name":"早班录像"}` 修改显示名称。返回更新后的文件。 |
 | `DELETE /files/:id` | 删除录像文件及索引。返回 `204`。 |
 | `GET /files/:id/content`、`HEAD /files/:id/content` | 以 `video/mp4` 提供文件。加 `?download=true` 下载。支持单个字节范围，有效范围返回 `206`，无效范围返回 `416`。 |
 
-## 媒体服务扩展
+会话包含 `id`、`token`、`sourceName`、`createdAt`、`kind`、`status` 和可选的 `reason`。`kind` 为 `manual` 或 `rolling`。`status` 为 `starting`、`recording`、`waiting`、`retrying` 或 `paused`。
 
-Edge 视频源增加 `sourceType`、`cameraState`、`rtspClients` 和 `rollingEnabled` 字段。`cameraState` 为 `online`、`offline`、`unknown` 或 `disabled`。列表支持 `cameraState` 筛选。
+会话和滚动开关变更的成功响应表示目标状态已写入 SQLite。服务会尝试立即调度。调度失败时，已保存的操作仍返回成功，由周期调度继续处理。使用会话状态确认实际录像进度。
 
-| 方法和路径 | 用途 |
-| --- | --- |
-| `GET /api/streams/:token/deletion` | 返回删除确认标识、升级后录像文件数量和总大小。 |
-| `DELETE /api/streams/:token` | 正文必须包含此前返回的 `confirmation`。系统停止录制和访问，清理升级后文件，完成后才释放 Token。升级前历史文件保留。 |
-| `GET /api/streams/:token/distribution` | 返回无凭据 RTSP 地址和外部客户端信息。查询参数 `credentials=true` 仅用于管理员复制完整地址。 |
-| `GET /api/streams/:token/camera-history` | 返回近 7 天摄像机离线区间。 |
-| `GET /api/settings/rtsp`、`PUT /api/settings/rtsp` | 读取或更新 RTSP 分发主机、全局用户名和密码。 |
-| `POST /api/streams/mp4` | 使用 `video/mp4` 正文上传 MP4。查询参数包含 `token`、`name`、`enabled`、`pullMode` 和 `rollingEnabled`。 |
-| `PUT /api/streams/:token/mp4` | 原子替换 MP4 文件，保留 Token 和分发地址。 |
-| `PUT /api/recordings/rolling` | 正文包含 `tokens` 和 `enabled`，逐路或批量启停滚动录像。 |
-| `GET /api/recordings/files?date=YYYY-MM-DD` | 按 Edge 时区查询整日完成录像，并返回 `from`、`to`、`timeZone`。 |
-| `POST /api/recordings/files/:id/hold`、`DELETE /api/recordings/holds/:owner` | 保护正在回放的文件，清理任务会跳过持有文件。 |
+每个视频源可新建一路有效手动会话。连接中、等待、重试和暂停的手动会话也占用该源的手动录像名额。滚动录像和手动录像可以并行，受单源与全服务录像路数限制。升级前已启动的手动会话仍可在会话列表中逐路停止。
 
-会话包含 `id`、`token`、`sourceName`、`createdAt`、`kind`、`status` 和可选的 `reason`。`kind` 为 `manual` 或 `scheduled`。`status` 为 `starting`、`recording`、`waiting`、`retrying` 或 `paused`。
+滚动录像以 1800 秒为目标，按关键帧切分。时间轴只使用已完成的滚动片段。自动清理按片段结束时间计算保留期。手动文件、历史文件和使用中的文件不参与自动清理。
 
-会话和计划变更的成功响应表示目标状态已写入 SQLite。服务会尝试立即调度。调度失败时，已保存的操作仍返回成功，由周期调度继续处理。使用会话状态确认实际录像进度。
-
-每个视频源可新建一路有效手动会话。连接中、等待、重试和暂停的手动会话也占用该源的手动录像名额。计划录像和手动录像可以并行，受单源与全服务录像路数限制。升级前已启动的手动会话仍可在会话列表中逐路停止。
-
-创建或替换计划时提交 `token`、`name`、`enabled`、`days`、`startTime` 和 `endTime`。`days` 是星期数组，周一为 1，周日为 7。时间用 `HH:mm`，起止时间必须不同。结束时间早于开始时间时，时段延续至次日。响应另含 `id`。
-
-批量创建使用 `tokens` 数组代替 `token`，其余字段与单条计划相同。服务先对视频源去重，再校验全部视频源和计划参数。校验失败时整批不保存。成功时每个视频源得到一条独立的计划。
-
-文件包含 `id`、`token`、`sourceName`、`name`、`kind`、`createdAt`、`durationSeconds` 和 `sizeBytes`。`kind` 为 `manual`、`scheduled` 或 `null`。无法确认来源的历史文件使用 `null`。源名称在录制开始时保存。删除源后仍可访问历史文件。
+文件包含 `id`、`token`、`sourceName`、`name`、`kind`、`createdAt`、`endedAt`、`durationSeconds` 和 `sizeBytes`。新增文件带有 `linked: true`。升级前的文件可能带有 `scheduled` 或未识别的类型。删除源时清理新版关联文件和录制尾段，保留升级前历史文件。
 
 修改名称时，名称须为有效的 Unicode 字符。下载历史文件时，服务将名称中的无效字符转换为替换字符后写入下载头。
 
 当 `ffprobe` 无法确认片段有效性时，服务保留文件并重试索引。各路录像独立索引，同一录像任务按录制顺序处理。断流后，首个有效续录文件带有 `gapBefore`。`gapBefore.startedAt` 是断流前最后一个有效片段的结束时间。`gapBefore.endedAt` 是续录片段的开始时间。两者均为 UTC ISO 8601 时间。
 
-文件筛选参数 `token`、`kind`、`from` 和 `to` 均可省略。`kind` 可选 `manual` 或 `scheduled`。`from` 和 `to` 匹配片段开始时间 `createdAt`，格式为带秒和时区的 ISO 8601 时间，可带毫秒。包含 `from`，截止到 `to` 前。两个参数同时存在时，`from` 必须早于 `to`。服务先筛选，再分页。
+使用 `history=true` 只查历史文件，使用 `history=false` 只查新版关联文件。省略时查询两类文件。`kind` 可选 `manual`、`rolling` 或 `scheduled`。使用 `date=YYYY-MM-DD` 按 Edge 时区查询整日，响应包含 `from`、`to`、`timeZone`。
+
+省略 `date` 时可通过 `from` 和 `to` 指定时间范围。时间使用带秒和时区的 ISO 8601 格式，可带毫秒。两者同时存在时，`from` 必须早于 `to`。服务返回在 `to` 之前开始且在 `from` 之后结束的片段。服务先筛选，再分页。
+
+## 媒体源和推流目标
+
+列表返回 `sourceType`、`cameraState`、`rtspClients` 和 `rollingEnabled`。可按 `cameraState` 筛选 `online`、`offline`、`unknown` 或 `disabled`。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /api/streams/:token/distribution` | 返回无凭据的 RTSP 地址和外部客户端。管理员复制完整地址时传 `credentials=true`。 |
+| `GET /api/streams/:token/camera-history` | 返回近 7 天的离线区间。 |
+| `GET /api/settings/rtsp`、`PUT /api/settings/rtsp` | 读取或更新全局 `host`、`username` 和 `password`。读取时省略密码。同时清空两项凭据可恢复匿名拉流。 |
+| `POST /api/streams/mp4` | 上传原始 MP4 字节。查询参数为 `token`、`name`、`enabled`、`pullMode` 和 `rollingEnabled`。 |
+| `PUT /api/streams/:token/mp4` | 替换 MP4 文件。校验通过后切换，保留 Token 和分发地址。 |
+| `GET /api/push/targets`、`POST /api/push/targets` | 列出或创建 Cloud 目标。创建时传 `name`、`url`、`nodeId`、`token`、`enabled` 和 `ignoreCertificateErrors`。 |
+| `PUT /api/push/targets/:id`、`DELETE /api/push/targets/:id` | 更新或移除一个目标。更换地址或节点后重新提交密钥。 |
+| `GET /api/push/targets/:id/exports`、`PUT /api/push/targets/:id/exports` | 读取或替换授权清单。保存时提交读取的 `version` 和 `sources` 数组。每项包含 `token`、`live`、`playback`。省略某源即撤销该源的全部授权。 |
+
+MP4 上传须提供 `Content-Type: video/mp4` 和 `Content-Length`。服务按可用空间接收字节并直接写入临时文件。缺少有效长度返回 `411`，已有导入任务返回 `409`，媒体无效返回 `422`，可用空间不足返回 `507`。普通 JSON 请求仍受原大小限制。
 
 ## 第三方直播
 

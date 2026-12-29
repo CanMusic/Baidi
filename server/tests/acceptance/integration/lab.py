@@ -2,7 +2,7 @@
 """启动、初始化或清理独立的 Baidi 联调栈。"""
 
 import argparse
-from base64 import b64encode
+from base64 import b32encode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -27,6 +27,7 @@ class Lab:
         self.count = 100 if capacity else 2
         self.cloud_url = f"http://127.0.0.1:{self.port + self.nodes}"
         self.media_url = f"http://127.0.0.1:{self.port + self.nodes + 1}"
+        self.totp = self.directory / "totp" if capacity else Path.home() / ".config/totp/secret"
         self.credentials = json.loads(self.file.read_text()) if self.file.exists() else {}
 
     def edge_url(self, index=0):
@@ -42,6 +43,9 @@ class Lab:
         if self.credentials:
             return
         self.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if self.nodes > 1:
+            # 容量栈使用独立的临时凭据，退出后随该栈一起删除。
+            self.totp.write_text(b32encode(secrets.token_bytes(20)).decode())
         self.credentials = {
             "project": f"webrtsp-{self.name}-{secrets.token_hex(5)}",
             "media": secrets.token_hex(24),
@@ -55,7 +59,7 @@ class Lab:
         if not self.credentials:
             raise RuntimeError("请先执行 python3 lab.py up")
         keys = self.credentials["keys"]
-        env = dict(os.environ, LAB_MTX_PASSWORD=self.credentials["media"], LAB_TOTP_FILE=str(Path.home() / ".config/totp/secret"), LAB_EDGE_KEY=keys[0],
+        env = dict(os.environ, LAB_MTX_PASSWORD=self.credentials["media"], LAB_TOTP_FILE=str(self.totp), LAB_EDGE_KEY=keys[0],
                    LAB_EDGE_PORT=str(self.port), LAB_CLOUD_PORT=str(self.port + self.nodes),
                    LAB_MTX_PORT=str(self.port + self.nodes + 1))
         command = ["docker", "compose", "--env-file", os.devnull, "-p", self.credentials["project"],
@@ -68,7 +72,7 @@ class Lab:
                 services[f"edge{i}"] = {
                     "image": "baidi-edge:local", "init": True, "pull_policy": "never",
                     "environment": {"AUTH_ENCRYPTION_KEY": "${LAB_EDGE_%d_KEY}" % i},
-                    "ports": [f"127.0.0.1:{self.port+i}:8080"], "volumes": ["/data", "/recordings"],
+                    "ports": [f"127.0.0.1:{self.port+i}:8080"], "volumes": ["/data", "/recordings", "/media"],
                 }
             extra.write_text(json.dumps({"services": services}))
             command.extend(["-f", str(extra)])
@@ -116,10 +120,16 @@ class Lab:
             wait(f"{cam} 上线", lambda: self.media(f"paths/get/{cam}")["ready"])
         credentials = self.credentials
         cloud = Api(self.cloud_url)
-        if "app" not in credentials or len(credentials["nodes"]) < self.nodes:
+        if self.nodes > 1 or "app" not in credentials or len(credentials["nodes"]) < self.nodes:
             from getpass import getpass
             cloud.headers = {"Origin": self.cloud_url, "X-Requested-With": "changfeng"}
-            cloud.call("auth/login", "POST", {"code": getpass("Changfeng 验证码：")})
+            if self.nodes > 1:
+                code = self.compose("exec", "-T", "-w", "/opt/baidi/server", "cloud", "node", "-e",
+                    "const secret = require('node:fs').readFileSync('/home/node/.config/totp/secret','utf8');"
+                    "console.log(require('otplib').generateSync({secret}))", capture=True).decode().strip()
+            else:
+                code = getpass("Changfeng 验证码：")
+            cloud.call("auth/login", "POST", {"code": code})
         if "app" not in credentials:
             credentials["app"] = cloud.call("integrations/apps", "POST", {"name": "Changfeng"}, 201)
             self.save()
@@ -148,6 +158,7 @@ class Lab:
             for key in ["client_id", "client_secret"]:
                 print(key, credentials["app"][key])
             print("请妥善保管凭据", self.file)
+        return cloud
 
     def down(self, reset=False):
         if self.credentials:

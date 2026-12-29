@@ -11,12 +11,12 @@ const root = '/playback'
 const sessionPath = (id: string) => root + '/sessions/' + encodeURIComponent(id)
 
 export const recordings = {
-  sources: (signal?: AbortSignal) => request<{ items: Source[] }>(root + '/sources', { signal }),
-  files: (sourceId: string, date: string, page: number, signal?: AbortSignal) =>
+  sources: /** 获取具有录像权限的来源。 */ (signal?: AbortSignal) => request<{ items: Source[] }>(root + '/sources', { signal }),
+  files: /** 分页查询指定来源当日的录像。 */ (sourceId: string, date: string, page: number, signal?: AbortSignal) =>
     request<FilePage>(root + '/files?' + new URLSearchParams({ sourceId, date, page: String(page) }), { signal }),
-  create: (sourceId: string) => request<Session>(root + '/sessions', { method: 'POST', body: { sourceId } }),
-  keep: (id: string) => request(sessionPath(id) + '/keepalive', { method: 'POST' }),
-  close: (id: string) => request(sessionPath(id), { method: 'DELETE', keepalive: true }),
-  access: (id: string, file: string, download = false) => request<{ url: string }>(
+  create: /** 创建回放会话。 */ (sourceId: string) => request<Session>(root + '/sessions', { method: 'POST', body: { sourceId } }),
+  keep: /** 延长当前回放会话。 */ (id: string) => request(sessionPath(id) + '/keepalive', { method: 'POST' }),
+  close: /** 离开页面时结束会话。 */ (id: string) => request(sessionPath(id), { method: 'DELETE', keepalive: true }),
+  access: /** 申请指定用途的文件凭据。 */ (id: string, file: string, download = false) => request<{ url: string }>(
     sessionPath(id) + '/files/' + encodeURIComponent(file) + '/access', { method: 'POST', body: { download } }),
 }

@@ -25,7 +25,7 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
   const selections = new Map<string, Selection>();
   const owners = new Map<string, AbortController>();
   const currentFiles = new Map<string, { key: string; fileId: string; abort: AbortController }>();
-  const deadline = 90_000;
+  const downloadLifetime = 90_000;
 
   /** 检查管理登录或第三方应用的回放权限。 */
   function owner(request: FastifyRequest) {
@@ -68,7 +68,7 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
     for (const [key, ticket] of tickets) if (ticket.expires <= now) tickets.delete(key);
     if (tickets.size >= 4096) throw new ApiError(429, 'RECORDING_CAPACITY', '文件授权数量已达上限');
     const ticket = randomBytes(32).toString('base64url');
-    const expires = now + deadline;
+    const expires = download ? Math.min(now + downloadLifetime, session.expiresAt) : session.expiresAt;
     if (!download) {
       const previous = currentFiles.get(id);
       if (previous) {
@@ -115,6 +115,11 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
     if (fileId !== undefined) validateFileId(fileId);
     push.playbackSource(sourceId);
     const selection = { sourceId, fileId: fileId as string | undefined, from: timestamp(from), to: timestamp(to), startAt: timestamp(startAt) };
+    if ((selection.from && selection.to && selection.from >= selection.to) ||
+        (selection.startAt && ((selection.from && selection.startAt < selection.from) || (selection.to && selection.startAt >= selection.to))) ||
+        (fileId && (selection.from || selection.to || selection.startAt))) {
+      throw new ApiError(400, 'INVALID_INPUT', '请选择单个文件或有效的回放时间范围');
+    }
     const { id, key, expiresAt } = sessions.createSession(ownerId, sourceId, 'vod');
     selections.set(id, selection);
     owners.set(id, new AbortController());
@@ -127,9 +132,15 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
     const id = request.params.id;
     const { sourceId } = sessions.vod(ownerId, id);
     push.playbackSource(sourceId);
-    const fileId = currentFiles.get(id)?.fileId;
-    if (fileId) push.playbackUse(sourceId, id, fileId);
-    return sessions.keepalive(ownerId, request.params.id, 'vod');
+    const renewed = sessions.keepalive(ownerId, id, 'vod');
+    const current = currentFiles.get(id);
+    if (current) {
+      // 同一视频元素会在用户拖动进度时重复请求原地址。下载凭据独立过期。
+      const ticket = tickets.get(current.key);
+      if (ticket) ticket.expires = renewed.expiresAt;
+      push.playbackUse(sourceId, id, current.fileId);
+    }
+    return renewed;
   });
   /** 主动结束会话。 */
   app.delete<Id>(root + '/sessions/:id', async (request, reply) => {
@@ -164,11 +175,11 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
   });
 
   app.register(/** 仅对文件内容开放跨域读取。 */ async content => {
-    content.addHook('onRequest', async (_request, reply) => {
+    content.addHook('onRequest', /** 仅允许跨域读取指定媒体响应头。 */ async (_request, reply) => {
       reply.header('Access-Control-Allow-Origin', '*').header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
         .header('Access-Control-Allow-Headers', 'Range').header('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Disposition');
     });
-    content.options(mediaPath, async (_request, reply) => reply.code(204).send());
+    content.options(mediaPath, /** 响应文件读取的跨域预检。 */ async (_request, reply) => reply.code(204).send());
     content.route<{ Params: { ticket: string } }>({
       method: ['GET', 'HEAD'], url: mediaPath, exposeHeadRoute: false,
       /** 验证短期凭据后以流式响应返回所需字节范围。 */
@@ -182,6 +193,7 @@ export function playbackRoutes(app: FastifyInstance, sessions: Integrations, pus
         const current = currentFiles.get(session.id);
         if (!ticket.download && current?.key !== request.params.ticket) throw denied();
         const signal = AbortSignal.any([request.signal, controller.signal, ...(!ticket.download && current ? [current.abort.signal] : [])]);
+        /** 每次转发前复核应用权限和取消状态。 */
         const usable = () => !signal.aborted && sessions.allows(ticket.owner, 'playback');
         const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
         const { meta, stream } = await push.recordings.open(node, ticket.fileId, method, request.headers.range, signal, usable, ticket.download ? undefined : session.id);
@@ -205,6 +217,8 @@ function timestamp(value: unknown) {
   if (value === undefined) return;
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
       !Number.isFinite(Date.parse(value))) throw new ApiError(400, 'INVALID_INPUT', '录像时间无效');
+  const day = new Date(value.slice(0, 10) + 'T00:00:00Z');
+  if (day.toISOString().slice(0, 10) !== value.slice(0, 10)) throw new ApiError(400, 'INVALID_INPUT', '录像日期无效');
   return new Date(value).toISOString();
 }
 

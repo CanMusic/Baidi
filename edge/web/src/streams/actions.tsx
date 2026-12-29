@@ -73,8 +73,17 @@ export function ProbeDialog({ stream, onClose }: { stream: Stream; onClose: () =
 export function DeleteDialog({ stream, onClose, onDeleted }: { stream: Stream; onClose: () => void; onDeleted: () => void }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const load = useCallback((signal: AbortSignal) => api.deletion(stream.token, signal), [stream.token])
-  const { data: impact, error: readError } = usePolledQuery(load)
+  const [impact, setImpact] = useState<Awaited<ReturnType<typeof api.deletion>>>()
+  useEffect(/** 确认框仅绑定打开时的源，禁止轮询替换确认值。 */ () => {
+    const controller = new AbortController()
+    setImpact(undefined)
+    void api.deletion(stream.token, controller.signal).then(/** 防止旧列表操作已重建的同名源。 */ result => {
+      if (controller.signal.aborted) return
+      if (result.createdAt !== stream.createdAt) setError('The stream has changed. Refresh the list and try again.')
+      else setImpact(result)
+    }).catch(/** 关闭后不再报告取消错误。 */ cause => { if (!controller.signal.aborted) setError(messageOf(cause)) })
+    return () => controller.abort()
+  }, [stream.token, stream.createdAt])
   /** 移除指定视频源记录。 */
   async function remove() {
     if (!impact) return
@@ -92,8 +101,8 @@ export function DeleteDialog({ stream, onClose, onDeleted }: { stream: Stream; o
     <Modal title="Delete stream" onClose={/** 提交期间阻止关闭弹窗。 */ () => { if (!pending) onClose() }}>
       <div className="grid gap-2 px-6 py-5 text-sm">
         <p>Delete “{stream.name}”?</p>
-        {impact && <p>{impact.count} recording files · {(impact.sizeBytes / 1024 ** 2).toFixed(2)} MiB. Active recording segments will also be deleted. Download important recordings before deleting.</p>}
-        {(error || readError) && <p role="alert" className="text-danger">{error || readError}</p>}
+        {impact && <p>{impact.count} recording file{impact.count === 1 ? '' : 's'} · {(impact.sizeBytes / 1024 ** 2).toFixed(2)} MiB. Active recording segments will also be deleted. Download important recordings before deleting.</p>}
+        {error && <p role="alert" className="text-danger">{error}</p>}
       </div>
       <div className="flex justify-end gap-2 border-t border-line bg-canvas px-6 py-4">
         <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
@@ -195,7 +204,7 @@ export function DistributionDialog({ stream, onClose }: { stream: Stream; onClos
         <div className="flex flex-wrap gap-2"><Button onClick={() => void copy(true)}>Copy full URL</Button>
           <Button variant="outline" onClick={() => void copy(false)}>Copy without credentials</Button></div>
         <ul aria-label="RTSP clients" className="divide-y divide-line rounded-lg border border-line">
-          {data.clients.map(client => <li key={client.id} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-sm">
+          {data.clients.map(/** 列出外部播放器地址和连接时长。 */ client => <li key={client.id} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-sm">
             <span>{client.ip}</span><time>{new Date(client.startedAt).toLocaleString()}</time><span>{client.durationSeconds}s</span>
           </li>)}
           {!data.clients.length && <li className="px-3 py-2 text-sm text-muted">No RTSP clients</li>}
@@ -214,7 +223,7 @@ export function CameraHistory({ stream, onClose }: { stream: Stream; onClose: ()
     <div className="p-5">
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <ul className="grid gap-2 text-sm">
-        {data?.items.map(item => <li key={item.startedAt}>{new Date(item.startedAt).toLocaleString()} – {item.endedAt
+        {data?.items.map(/** 显示每次离线的开始时间和恢复情况。 */ item => <li key={item.startedAt}>{new Date(item.startedAt).toLocaleString()} – {item.endedAt
           ? new Date(item.endedAt).toLocaleString() : 'Offline'} · {item.durationSeconds}s</li>)}
         {data && !data.items.length && <li className="text-muted">No offline periods</li>}
       </ul>

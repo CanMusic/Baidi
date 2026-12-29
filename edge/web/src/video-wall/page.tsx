@@ -71,9 +71,9 @@ export function VideoWallPage() {
         <IconButton label={collapsed ? 'Show streams' : 'Hide streams'} onClick={() => setCollapsed(value => !value)}>
           {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </IconButton>
-        {([1, 4, 9] as const).map(value => <Button key={value} size="sm" variant="ghost" aria-pressed={layout === value}
+        {([1, 4, 9] as const).map(/** 生成三种分屏切换按钮。 */ value => <Button key={value} size="sm" variant="ghost" aria-pressed={layout === value}
           className={cn(layout === value && 'bg-selection')} onClick={() => changeLayout(value)}>{Math.sqrt(value)} × {Math.sqrt(value)}</Button>)}
-        <IconButton label="Stop all" onClick={() => { setSlots(Array(9).fill(undefined)); setAudio(undefined); setZoom(undefined) }}><Square /></IconButton>
+        <IconButton label="Stop all" onClick={/** 清空所有窗口和发声状态。 */ () => { setSlots(Array(9).fill(undefined)); setAudio(undefined); setZoom(undefined) }}><Square /></IconButton>
         <IconButton label="Full screen" onClick={() => void fullscreen()}><Maximize /></IconButton>
       </div>
     </div>
@@ -81,13 +81,13 @@ export function VideoWallPage() {
     <div className={cn('grid gap-4', !collapsed && 'lg:grid-cols-[16rem_minmax(0,1fr)]')}>
       {!collapsed && <aside className="rounded-xl border border-line bg-surface p-3">
         <label className="relative block"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted" />
-          <Input aria-label="Search streams" className="pl-8" value={query} onChange={event => { setQuery(event.target.value); setPage(1) }} />
+          <Input aria-label="Search streams" className="pl-8" value={query} onChange={/** 更改搜索条件时返回第一页。 */ event => { setQuery(event.target.value); setPage(1) }} />
         </label>
         {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
         <div className="mt-3 max-h-[65vh] space-y-1 overflow-auto">
-          {items.map(source => <button key={source.token} type="button" draggable
+          {items.map(/** 将可用视频源列为拖放项。 */ source => <button key={source.token} type="button" draggable
             onDragStart={event => event.dataTransfer.setData('application/x-baidi-source', source.token)} onDoubleClick={() => add(source)}
-            onKeyDown={event => { if (event.key === 'Enter') add(source) }}
+            onKeyDown={/** 允许键盘添加视频源。 */ event => { if (event.key === 'Enter') add(source) }}
             className={cn('flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm outline-ring hover:bg-soft',
               source.cameraState === 'offline' && 'text-muted')}>
             <Video className="size-4 shrink-0" /><span className="min-w-0 truncate">{source.name}</span>
@@ -101,9 +101,9 @@ export function VideoWallPage() {
         </div>
       </aside>}
       <div ref={wall} aria-label="Video wall" className={cn('grid min-w-0 gap-1 rounded-xl bg-black p-1 fullscreen:h-full', columns)}>
-        {indices.map(index => <WallSlot key={index} source={slots[index]} index={index} audio={audio === index}
-          onZoom={() => { setZoom(value => value === index ? undefined : index); setAudio(value => value === index ? value : undefined) }}
-          onDrop={token => { const source = items.find(item => item.token === token); if (source) assign(source, index) }}
+        {indices.map(/** 仅挂载当前可见的播放窗口。 */ index => <WallSlot key={index} source={slots[index]} index={index} audio={audio === index}
+          onZoom={/** 切换放大状态并关闭隐藏窗口的声音。 */ () => { setZoom(value => value === index ? undefined : index); setAudio(value => value === index ? value : undefined) }}
+          onDrop={/** 将列表中的源放入指定窗口。 */ token => { const source = items.find(item => item.token === token); if (source) assign(source, index) }}
           onSwap={swap} onAudio={() => setAudioSlot(index)} onClear={() => assign(undefined, index)} />)}
       </div>
     </div>
@@ -120,7 +120,7 @@ function WallSlot({ source, index, audio, onDrop, onSwap, onAudio, onClear, onZo
 }) {
   return <div aria-label={'Window ' + (index + 1)} draggable={Boolean(source)}
     onDragStart={event => event.dataTransfer.setData('application/x-wall-slot', String(index))}
-    onDragOver={event => event.preventDefault()} onDoubleClick={source ? onZoom : undefined} onDrop={event => {
+    onDragOver={event => event.preventDefault()} onDoubleClick={source ? onZoom : undefined} onDrop={/** 区分窗口互换和从列表拖入。 */ event => {
       event.preventDefault()
       const slot = event.dataTransfer.getData('application/x-wall-slot')
       if (slot !== '') onSwap(Number(slot), index)

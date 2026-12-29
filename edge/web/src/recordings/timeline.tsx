@@ -11,7 +11,7 @@ export function RecordingTimeline({ token }: { token?: string }) {
   const [sources, setSources] = useState<SourceChoice[]>(token ? [{ token, name: token }] : [])
   const [date, setDate] = useState(today)
   const selected = sources[0]?.token
-  const load = useCallback(async (signal: AbortSignal) => {
+  const load = useCallback(/** 按页读取指定日期的滚动录像。 */ async (signal: AbortSignal) => {
     if (!selected || !date) return
     const first = await api.recordingFiles('', selected, 1, 100, signal, { kind: 'rolling', date, history: false })
     const items: TimelineFile[] = [...first.items]

@@ -21,8 +21,8 @@ export function pushRoutes(app: FastifyInstance, push: PushService) {
     });
     /** 读取和维护多 Cloud 目标配置。 */
     scoped.get('/api/push/targets', async () => ({ items: push.targets() }));
-    scoped.post('/api/push/targets', async (request, reply) => reply.code(201).send(push.configureTarget(undefined, jsonObject(request.body))));
-    scoped.put<{ Params: { id: string } }>('/api/push/targets/:id', async request => push.configureTarget(request.params.id, jsonObject(request.body)));
+    scoped.post('/api/push/targets', /** 创建独立的推流目标。 */ async (request, reply) => reply.code(201).send(push.configureTarget(undefined, jsonObject(request.body))));
+    scoped.put<{ Params: { id: string } }>('/api/push/targets/:id', /** 修改指定目标的连接设置。 */ async request => push.configureTarget(request.params.id, jsonObject(request.body)));
     /** 读取指定目标的直播发布清单。 */
     scoped.get<{ Params: { id: string } }>('/api/push/targets/:id/exports', async request => push.exports(request.params.id));
     /** 按版本更新指定目标的直播发布清单。 */
@@ -30,7 +30,7 @@ export function pushRoutes(app: FastifyInstance, push: PushService) {
       const { sources, version } = jsonObject(request.body);
       return push.setExports(sources, version, request.params.id);
     });
-    scoped.delete<{ Params: { id: string } }>('/api/push/targets/:id', async (request, reply) => {
+    scoped.delete<{ Params: { id: string } }>('/api/push/targets/:id', /** 删除目标并释放对应任务。 */ async (request, reply) => {
       push.removeTarget(request.params.id);
       return reply.code(204).send();
     });

@@ -44,7 +44,7 @@ function useStreamDraft({ stream, onClose, onSaved }: EditorProps) {
     event.preventDefault()
     if (pending) return
     if (!draft.token.trim() || !draft.name.trim() || (sourceType === 'rtsp' && !draft.rtspUrl.trim())) {
-      setError('Enter a token, name, and RTSP URL.')
+      setError(sourceType === 'mp4' ? 'Enter a token and name.' : 'Enter a token, name, and RTSP URL.')
       return
     }
     const payload = streamPayload(draft, stream)
@@ -80,7 +80,7 @@ function useStreamDraft({ stream, onClose, onSaved }: EditorProps) {
     }
   }
 
-  return { draft, setField, save, pending, error, sourceType, setSourceType, file, setFile, progress, cancel: () => upload.current?.abort() }
+  return { draft, setField, save, pending, error, sourceType, setSourceType, file, setFile, progress, cancel: /** 中断当前上传。 */ () => upload.current?.abort() }
 }
 
 /** 在同一组控件中设置连接参数和启用状态。 */
@@ -133,7 +133,7 @@ export function StreamEditor(props: EditorProps) {
           </label>
           <label className="grid gap-2 text-sm font-medium">
             Name
-            <Input value={draft.name} placeholder="Main lobby camera" required maxLength={120}
+            <Input value={draft.name} placeholder="Main lobby camera" required maxLength={100}
               onChange={event => setField('name', event.target.value)} />
           </label>
           {!stream && <Select label="Source type" value={sourceType} onValueChange={value => setSourceType(value as typeof sourceType)}

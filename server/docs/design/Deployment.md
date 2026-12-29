@@ -4,10 +4,10 @@ Baidi 由 Edge 和 Server 两个独立服务组成。Edge 部署在内网，Serv
 
 | 服务 | 部署位置 | 职责 | 数据目录 |
 | --- | --- | --- | --- |
-| Edge | 摄像机可达的内网 | 本地源管理、播放、录像、第三方直播和向 Server 推流 | `edge/deploy/data/db/`、`edge/deploy/data/recordfiles/` |
-| Server | 公网或 Changfeng ACK | 接收 Edge 上传的 HLS fMP4、节点和源管理、HLS 播放、第三方直播 API | `server/deploy/data/db/` |
+| Edge | 摄像机可达的内网 | 本地源管理、播放、录像、第三方直播和向 Server 推流 | `edge/deploy/data/db/`、`edge/deploy/data/recordfiles/`、`edge/deploy/data/media/` |
+| Server | 公网或 Changfeng ACK | 接收 Edge 上传的 HLS fMP4、节点和源管理、HLS 播放、远程录像回放和第三方 API | `server/deploy/data/db/` |
 
-Server 不连接摄像机，不录像，也不向其他节点推流。每个 Edge 配置一个 Server。媒体格式和控制协议见 [推流协议](../integration/PushProtocol.md)。
+Server 不连接摄像机，不录像，也不向其他节点推流。每个 Edge 可连接多个 Server，分别配置凭据、证书验证和源权限。先升级 Server，再逐个升级 Edge。媒体格式和控制协议见 [推流协议](../integration/PushProtocol.md)。
 
 ## 本地 Compose
 
@@ -75,7 +75,7 @@ Server ACK 清单位于 [`server/deploy/ack/ingress.yaml`](../../deploy/ack/ingr
 
 ## Edge 到 Server 推流
 
-Edge 使用 Server 基础地址、节点 ID 和节点密钥建立出站 WebSocket 控制连接。Changfeng 地址生成的控制 URL 为 `wss://changfeng.space365.cc/webrtsp/api/push/streams/control`。公网使用 HTTPS/WSS。HTTPS 默认验证服务端证书。只有在受控环境排查证书问题时，才开启忽略证书错误选项。
+Edge 使用 Server 基础地址、节点 ID 和节点密钥建立出站 WebSocket 控制连接。Changfeng 地址生成的控制 URL 为 `wss://changfeng.space365.cc/webrtsp/api/push/streams/control/v2`。公网使用 HTTPS/WSS。HTTPS 默认验证服务端证书。只有在受控环境排查证书问题时，才开启忽略证书错误选项。
 
 管理界面的「推流管理」用于选择需要发布的本地源。Server 根据观看需求启动 Edge 侧 FFmpeg 原生 HLS PUT 上传。上传内容使用 H.264 和可选 AAC 的 fMP4 分片，不额外转码 H.264 视频。详细消息、鉴权和文件格式见 [推流协议](../integration/PushProtocol.md)。
 
@@ -83,4 +83,4 @@ Edge 使用 Server 基础地址、节点 ID 和节点密钥建立出站 WebSocke
 
 升级前分别备份 Edge 与 Server 的数据库。Edge 还要备份录像目录。保留两端环境变量和原镜像标签。先确认新镜像能独立启动并通过健康检查，再开放流量。回滚时恢复对应服务的旧镜像和数据备份。Edge 和 Server 的数据库不共享，也不复制账号或配置。
 
-Edge 录像盘、摄像机网络和 WebRTC 端口由内网部署负责。Server 需要持久化 SQLite，媒体缓存使用受容量限制的内存。Server 反向代理须关闭上传请求缓冲，并允许 WebSocket 长连接和 HLS GET 请求。部署验收脚本见 `server/tests/acceptance/`。
+Edge 录像盘、摄像机网络和 WebRTC 端口由内网部署负责。Server 需要持久化 SQLite，媒体缓存使用受容量限制的内存。Server 反向代理须关闭上传请求缓冲，并允许 WebSocket 长连接和 HLS GET 请求。回放代理关闭响应缓冲和缓存，允许 Range、HEAD 和最大 1 MiB 的文件块上传。Edge 代理按磁盘容量设置 MP4 上传上限并关闭请求缓冲。部署验收脚本见 `server/tests/acceptance/`。

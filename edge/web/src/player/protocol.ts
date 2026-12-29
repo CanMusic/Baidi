@@ -54,8 +54,8 @@ export function playbackFailure(code: number): PlaybackFailure {
 }
 
 /** 判断本次失败是否允许回退到 WebRTC。 */
-export function canFallbackToRtc(online: boolean, closeCode?: number): boolean {
-  return online && closeCode !== 4001 && closeCode !== 4003 && closeCode !== 1008;
+export function canFallbackToRtc(online: boolean, closeCode?: number, reconnecting = false): boolean {
+  return online && !reconnecting && closeCode !== 4001 && closeCode !== 4003 && closeCode !== 1008;
 }
 
 export interface Signal {

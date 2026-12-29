@@ -4,14 +4,14 @@
 
 需要 Docker Compose 2.24.4 或更新版本、Python 3.10 或更新版本。使用普通 Python 模式。优化模式会关闭脚本中的断言。
 
-先导入 `baidi-edge:local` 和 `baidi-server:local`。也可在仓库根目录构建两个镜像。首次使用还要获取 `bluenviron/mediamtx:1.21.3`。两个模拟摄像机直接使用 Edge 镜像中的 FFmpeg。
+先导入 `baidi-edge:local` 和 `baidi-server:local`。也可在 Server 工程目录（`server/`）构建两个镜像。首次使用还要获取 `bluenviron/mediamtx:1.21.3`。两个模拟摄像机直接使用 Edge 镜像中的 FFmpeg。
 
 ```sh
 docker build -f ../edge/deploy/Dockerfile -t baidi-edge:local ../edge
 docker build -f deploy/Dockerfile -t baidi-server:local .
 ```
 
-在仓库根目录执行以下命令。也可单独复制 `tests/acceptance/integration/`，排除 `data/` 和 `__pycache__/`，在复制后的目录执行 `python3 lab.py up`。
+在 Server 工程目录（`server/`）执行以下命令。也可单独复制 `tests/acceptance/integration/`，排除 `data/` 和 `__pycache__/`，在复制后的目录执行 `python3 lab.py up`。
 
 ```sh
 python3 tests/acceptance/integration/lab.py up
@@ -30,7 +30,7 @@ python3 tests/acceptance/integration/verify.py
 
 ### 浏览器及故障恢复
 
-在仓库根目录执行。需要本机安装对应浏览器和驱动。可用 `CHROMEDRIVER` 和 `EDGEDRIVER` 指定路径。Safari 需要启用远程自动化。
+在 Server 工程目录（`server/`）执行。需要本机安装对应浏览器和驱动。可用 `CHROMEDRIVER` 和 `EDGEDRIVER` 指定路径。Safari 需要启用远程自动化。
 
 ```sh
 python3 tests/acceptance/cloud.py
@@ -47,13 +47,13 @@ python3 tests/acceptance/cloud.py --browser chrome --fault cam001 edge player
 python3 tests/acceptance/integration/capacity.py
 ```
 
-脚本使用独立的 Compose 项目和本机端口 18101 至 18112。每个真实 Edge 登记 100 路源，复用两个合成摄像机。10 个 Edge 各推送两路不同分辨率的视频。每路对应 5 个独立授权 HLS 客户端。全部首播后持续拉取 90 秒。脚本检查每个客户端的清单、初始化段、连续分片、续期和推流回收。脚本使用 cgroup v2 采样 Server 容器内存，并从停止任务的日志统计缓存字节数。退出时删除容量栈和凭据。此项测量传输和缓存。浏览器解码能力由上一节单独验证。
+脚本为容量环境生成独立的临时 TOTP 密钥，使用独立的 Compose 项目和本机端口 18101 至 18112。每个真实 Edge 登记 100 路源，复用两个合成摄像机。10 个 Edge 各推送两路不同分辨率的视频。每路对应 5 个独立授权 HLS 客户端。全部首播后持续拉取 90 秒。脚本检查每个客户端的清单、初始化段、连续分片、续期和推流回收。脚本使用 cgroup v2 采样 Server 容器内存，并从停止任务的日志统计缓存字节数。退出时删除容量栈和凭据。此项测量传输和缓存。浏览器解码能力由上一节单独验证。
 
 ## Edge 本地播放
 
 本验收使用 Docker Compose 2.24.4 或更新版本、Python 3、FFmpeg、桌面 Chrome 和 Safari。FFmpeg 需要 libx264、AAC 和 G.711 μ-law 编码。ChromeDriver 须与本机 Chrome 版本匹配。Safari 使用系统自带的 WebDriver，并须启用远程自动化。
 
-在仓库根目录执行以下命令。每次运行创建独立的 Compose 项目、随机凭据和数据卷，退出时删除该项目的容器和卷。验收栈使用固定的回环端口，请按顺序运行各项验收。
+在 Server 工程目录（`server/`）执行以下命令。每次运行创建独立的 Compose 项目、随机凭据和数据卷，退出时删除该项目的容器和卷。验收栈使用固定的回环端口，请按顺序运行各项验收。
 
 ```sh
 run_acceptance() (
@@ -64,7 +64,7 @@ run_acceptance() (
   export AUTH_ENCRYPTION_KEY="$(openssl rand -hex 32)"
   compose() {
     docker compose --env-file /dev/null -p "$project" \
-      -f compose.yaml -f tests/acceptance/compose.yaml "$@"
+      -f tests/acceptance/compose.yaml "$@"
   }
   trap 'compose down -v' EXIT
   compose up -d --build --wait
@@ -120,7 +120,7 @@ run_acceptance recovery
 - 搜索视频源。检查无匹配结果和分页。在窄屏横向滚动表格，确认更多操作按钮仍可用。
 - 用键盘打开更多操作，从菜单预览合成视频源，确认画面出帧。检查开始录像、编辑、启停、连接测试、播放地址和删除。
 - 检查视频编码、分辨率和音频编码分列显示。点击 RTSP 地址复制按钮，检查剪贴板中的完整地址及页面上的复制提示。
-- 从更多操作开始手动录像，检查启动提示。会话尚未开始写入时，列表显示「待录像」。开始写入后，列表自动切换为「录像中」。从同一菜单结束手动录像。仅有计划录像时仍可开始手动录像。结束手动录像后，计划录像继续运行。
+- 从更多操作开始手动录像，检查启动提示。会话尚未开始写入时，列表显示「待录像」。开始写入后，列表自动切换为「录像中」。从同一菜单结束手动录像。仅有滚动录像时仍可开始手动录像。结束手动录像后，滚动录像继续运行。
 - 打开新增视频源弹窗。提交空表单，确认页面提示必填项。补全表单后保存，再在列表中查找新记录。
 - 导出全部本机视频源并检查 JSON 内容。导入包含新源和重复 Token 的文件，核对成功和失败数量，确认同 Token 源的配置保持原值。导入无效 JSON，确认页面显示错误。
 - 验证根路径及多级子路径下的页面、静态资源、登录跳转和独立播放器。在子路径环境中，将带前缀的入口传给验收脚本的 `--url` 参数，例如 `--url http://127.0.0.1:18080/site/media`。
@@ -134,31 +134,40 @@ run_acceptance recovery
 run_acceptance recordings
 ```
 
-脚本验证同源手动与计划录像并行并共用一条 RTSP 上游、拒绝重复手动录像、文件按类型和时间筛选、录像时的播放客户端计数、MP4 解码、G.711 转 AAC、Range 请求、下载响应和服务重启后的续录。Chrome 和 Safari 验证 WebRTC、MSE 实时播放、录像回放及进度跳转。只验证录像接口时，执行 `run_acceptance recordings --browser`。
+脚本验证同源手动与滚动录像并行并共用一条 RTSP 上游、拒绝重复手动录像、文件按类型和时间筛选、录像时的播放客户端计数、MP4 解码、G.711 转 AAC、Range 请求、下载响应和服务重启后的续录。Chrome 和 Safari 验证 WebRTC、MSE 实时播放、录像回放及进度跳转。只验证录像接口时，执行 `run_acceptance recordings --browser`。增加 `--full-segment` 可等待 30 分钟自然分段。
 
 在 ego lite 检查 Dashboard 的浅色和深色主题。将视口设为 390 px，检查录像管理页面的表格滚动和抽屉导航。按 Esc 后，焦点应返回导航按钮。
 
 ## 视频源筛选与系统设置验收
 
 - 组合启用、拉流及录像状态筛选。核对匹配条数和分页。复制 RTSP 地址并核对剪贴板中的地址与认证信息。
-- 筛选录像会话与计划。结束单路录像，核对其他录像继续写入。
+- 筛选录像会话。结束单路录像，核对其他录像继续写入。
 - 保存系统设置并重启服务。核对设置仍存在。恢复默认值并核对页面与实际行为。
 - 将「对外播放地址」保存为不同于管理端的域名。重启后，从原管理地址登录，确认可继续修改设置。
 
 ## 录像管理表格与多选验收
 
-- 准备超过一页的会话、文件和计划。逐个检查匹配条数、前后翻页、每页条数选择及筛选后返回首页。
+- 准备超过一页的会话和文件。逐个检查匹配条数、前后翻页、每页条数选择及筛选后返回首页。
 - 在桌面和窄屏打开长列表。滚动表格并确认表头和分页保持可见，浏览器页面无纵向滚动条。
 - 在录像文件页分别设置和清除开始、结束时间。检查时间与类型筛选可组合。
-- 新建计划时跨搜索结果选择多个视频源。打开「仅看已选」检查选中项，再保存并核对各源的计划。编辑一条计划并确认其余计划的规则保持原值。
+- 跨搜索结果选择多个视频源。打开「仅看已选」检查选中项。批量开启或关闭滚动录像，确认其他源的开关保持原值。
 
 ## 媒体服务验收
 
-已新增两组隔离验收。
+在 `server/` 执行。使用空白 Edge 实例。脚本会创建和删除视频源。见[验收记录](MediaAcceptance.md)。
 
 ```sh
-node --test server/tests/acceptance/media-services.test.mjs
-python3 server/tests/acceptance/media-engine.py --edge http://127.0.0.1:18881 --rtsp 127.0.0.1:18854
+pnpm --dir ../edge/server run build
+pnpm --dir server run build
+node --test tests/acceptance/media-services.test.mjs
+(
+  set -eu
+  id=$(docker run --rm -d -e AUTH_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+    -p 127.0.0.1:18881:8080 -p 127.0.0.1:18854:8556 baidi-edge:local)
+  trap 'docker stop "$id"' EXIT
+  curl --retry 20 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:18881/ >/dev/null
+  python3 tests/acceptance/media-engine.py --edge http://127.0.0.1:18881 --rtsp 127.0.0.1:18854
+)
 ```
 
 第一组使用两个 Edge 和两个 Cloud 夹具，覆盖多目标权限、直播与回放隔离、跨日查询、Range、下载、撤权和节点状态。第二组使用固定 Edge 镜像与固定 go2rtc 补丁，覆盖 MP4 兼容文件、离线转码、循环播放、替换失败回滚、外部 RTSP 认证、客户端统计和删除清理。

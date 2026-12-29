@@ -47,7 +47,7 @@ export function pushRoutes(app: FastifyInstance, store: NodeStore, service: Push
   streamRoutes(app, store, service);
   app.put<{ Params: { streamId: string }; Body: Buffer }>(snapshots + '/:streamId', {
     bodyLimit: 2 * 1024 * 1024,
-    preValidation: async request => {
+    preValidation: /** 校验节点凭据后接收截图。 */ async request => {
       const id = request.headers['x-webrtsp-node'];
       const token = request.headers['x-webrtsp-token'];
       if (typeof id !== 'string' || typeof token !== 'string' || !store.authenticate(id, token)) {
@@ -55,7 +55,7 @@ export function pushRoutes(app: FastifyInstance, store: NodeStore, service: Push
       }
       await service.acceptSnapshot(id, request.params.streamId, Number(request.headers['x-snapshot-captured-at']), request.body);
     },
-  }, async (_request, reply) => reply.code(204).send());
+  }, /** 确认截图已接收。 */ async (_request, reply) => reply.code(204).send());
 }
 
 /** 节点控制连接使用节点密钥，媒体上传使用推流任务凭据。 */

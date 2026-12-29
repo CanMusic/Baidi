@@ -28,7 +28,7 @@ export class Reachability {
   constructor(database: string, private readonly store: StreamStore, private readonly logger: FastifyBaseLogger,
     private readonly media: (file: string) => Promise<boolean>, private readonly changed: () => void,
     private readonly options: CameraProbeOptions = {}) {
-    this.db = openDatabase(database, db => db.exec(`
+    this.db = openDatabase(database, /** 初始化摄像机端口状态历史表。 */ db => db.exec(`
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS camera_outages (
         token TEXT NOT NULL, startedAt INTEGER NOT NULL, endedAt INTEGER, PRIMARY KEY(token, startedAt)
@@ -53,7 +53,7 @@ export class Reachability {
   /** 列出最近的离线和恢复记录。 */
   history(token: string) {
     return this.db.prepare('SELECT startedAt, endedAt FROM camera_outages WHERE token=? ORDER BY startedAt DESC LIMIT 1000')
-      .all(token).map(row => {
+      .all(token).map(/** 计算已结束和持续中断的时长。 */ row => {
         const startedAt = Number(row.startedAt);
         const endedAt = row.endedAt === null ? null : Number(row.endedAt);
         return { startedAt: new Date(startedAt).toISOString(), endedAt: endedAt === null ? null : new Date(endedAt).toISOString(),
@@ -78,7 +78,7 @@ export class Reachability {
   /** 同一轮尚未完成时跳过重复探测。 */
   private poll() {
     if (this.current) return;
-    this.current = this.run().catch(() => {
+    this.current = this.run().catch(/** 关闭期间忽略探测取消产生的告警。 */ () => {
       if (!this.shutdown.signal.aborted) this.logger.warn({ event: 'camera.monitor.failed' }, 'Could not update camera reachability');
     }).finally(() => { this.current = undefined; });
   }
@@ -123,7 +123,7 @@ export class Reachability {
     const queue = [...groups.values()];
     for (let index = 0; index < queue.length; index += 24) {
       if (index) await delay(100, undefined, { signal: this.shutdown.signal, ref: false });
-      await Promise.all(queue.slice(index, index + 24).map(async ({ host, port, streams }) => {
+      await Promise.all(queue.slice(index, index + 24).map(/** 将同一端口的检测结果应用到所有关联源。 */ async ({ host, port, streams }) => {
         const ok = await (this.options.connect ?? reachable)(host, port, this.shutdown.signal, timeout);
         for (const stream of streams) this.apply(stream, ok, now);
       }));
@@ -156,8 +156,9 @@ export class Reachability {
 /** 在三秒内完成 TCP 检查并立即关闭连接。 */
 function reachable(host: string, port: number, signal: AbortSignal, timeout: number) {
   if (signal.aborted) return Promise.resolve(false);
-  return new Promise<boolean>(resolve => {
+  return new Promise<boolean>(/** 对一次 TCP 探测设置超时和取消处理。 */ resolve => {
     const socket = connect({ host, port, signal });
+    /** 释放探测连接并返回可达性。 */
     const finish = (ok: boolean) => { socket.destroy(); resolve(ok); };
     socket.setTimeout(timeout, () => finish(false));
     socket.once('connect', () => finish(true));

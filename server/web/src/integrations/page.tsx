@@ -149,7 +149,7 @@ function ActionDialog({ action, busy, error, onConfirm, onClose }: ActionDialogP
           <p className="break-words text-sm">确认{titles[action.kind]}「{action.item.name}」？此操作会结束该应用的现有播放。</p>
         )}
         {(action.kind === 'create' || action.kind === 'edit') && <div className="flex flex-wrap gap-4 text-sm">
-          {(['live', 'playback'] as const).map(permission => <label key={permission} className="flex items-center gap-2">
+          {(['live', 'playback'] as const).map(/** 分别配置应用的直播和录像权限。 */ permission => <label key={permission} className="flex items-center gap-2">
             <Switch.Root checked={grants[permission]} onCheckedChange={checked => setGrants(current => ({ ...current, [permission]: checked }))}
               className="relative h-5 w-9 rounded-full bg-slate-400 data-[state=checked]:bg-primary">
               <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />

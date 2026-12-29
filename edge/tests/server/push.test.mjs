@@ -356,3 +356,32 @@ test('服务重启后自动连接并上报一百路长名称视频源，保留�
   assert.equal((await call('PUT', '/api/streams/' + favorite, { favorite: false })).json().favorite, false);
   assert.equal((await call('GET', '/api/streams?favorite=true')).json().total, 0);
 });
+
+test('单目标升级保留凭据和证书设置，旧发布清单只允许直播且不会重复迁移', t => {
+  const filename = join(tempDirectory(t), 'upgrade.sqlite');
+  const key = Buffer.alloc(32, 5);
+  const saved = { ...config, ignoreCertificateErrors: true };
+  const store = new PushStore(filename, key);
+  store.save(saved, store.read());
+  store.close();
+  // 将同一实例加密保存的记录放入升级前的单行表。
+  const db = new DatabaseSync(filename);
+  db.exec(`INSERT INTO push_config SELECT 1, enabled, url, nodeId, token, ignoreCertificateErrors FROM push_targets;
+    INSERT INTO push_exports VALUES ('cam');
+    DROP TABLE push_target_exports;
+    DROP TABLE push_targets;`);
+  db.close();
+  const migrated = new PushStore(filename, key);
+  assert.deepEqual(migrated.targetIds(), ['default']);
+  assert.deepEqual(migrated.read(), saved);
+  const { grants, version } = migrated.exports();
+  assert.deepEqual(grants, [{ token: 'cam', live: true, playback: false, playbackVersion: '' }]);
+  migrated.setExports([{ token: 'cam', live: false, playback: true }], version, () => {});
+  const changed = migrated.exports();
+  assert.ok(changed.grants[0].playbackVersion);
+  migrated.close();
+  const reopened = new PushStore(filename, key);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.exports(), changed);
+  assert.deepEqual(reopened.read(), saved);
+});

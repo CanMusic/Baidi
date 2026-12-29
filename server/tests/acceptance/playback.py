@@ -21,6 +21,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 from uuid import uuid4
 
 from fixture import Fixture
+from video_wall import check_wall
 from webdriver import browser_session, decode_body, eventually, http_json
 
 
@@ -59,7 +60,7 @@ def outcome(message):
 def compose_command(project):
     return [
         "docker", "compose", "--env-file", "/dev/null", "-p", project,
-        "-f", "compose.yaml", "-f", "tests/acceptance/compose.yaml",
+        "-f", "tests/acceptance/compose.yaml",
     ]
 
 
@@ -160,8 +161,10 @@ class Api:
         return f"{self.base_url}/{mode}.html?{query}"
 
     def delete(self, token):
-        self.call(f"streams/{token}", "DELETE", expected=204)
-        self.tokens.remove(token)
+        impact = self.call(f"streams/{token}/deletion")
+        self.call(f"streams/{token}", "DELETE", {"confirmation": impact["confirmation"]}, expected=204)
+        if token in self.tokens:
+            self.tokens.remove(token)
 
     def close(self):
         for token in self.tokens[:]:
@@ -376,6 +379,7 @@ def main():
     parser.add_argument("--chrome-driver", default=os.getenv("CHROMEDRIVER", "chromedriver"))
     parser.add_argument("--compose-project", default="webrtsp-e2e")
     parser.add_argument("--fixture-only", action="store_true")
+    parser.add_argument("--wall-outage-seconds", type=int, default=0, help="增加视频墙断流恢复验收，指定断流秒数")
     parser.add_argument("--skip-restarts", action="store_true")
     args = parser.parse_args()
 
@@ -430,6 +434,8 @@ def main():
                 try:
                     with browser_session(name, args.chrome_driver) as browser:
                         api.sign_in_browser(browser)
+                        if args.wall_outage_seconds > 0:
+                            check_wall(browser, api, fixture, tcp, udp, args.wall_outage_seconds)
                         exercise_browser(
                             browser, api, fixture, tcp, udp,
                             restart if last and not args.skip_restarts else None, last,

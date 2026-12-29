@@ -83,12 +83,12 @@ export interface PushExports {
 
 export const api = {
   push: {
-    targets: (signal?: AbortSignal) => request<{ items: PushTarget[] }>('/push/targets', { signal }),
-    saveTarget: (id: string | undefined, body: PushSettings & { name: string; token?: string }) =>
+    targets: /** 获取各 Cloud 的连接状态。 */ (signal?: AbortSignal) => request<{ items: PushTarget[] }>('/push/targets', { signal }),
+    saveTarget: /** 创建或更新单个 Cloud 配置。 */ (id: string | undefined, body: PushSettings & { name: string; token?: string }) =>
       request<PushTarget>('/push/targets' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PUT' : 'POST', body }),
-    removeTarget: (id: string) => request<void>('/push/targets/' + encodeURIComponent(id), { method: 'DELETE' }),
-    targetExports: (id: string, signal?: AbortSignal) => request<PushExports>('/push/targets/' + encodeURIComponent(id) + '/exports', { signal }),
-    saveTargetExports: (id: string, sources: PushGrant[], version: string) =>
+    removeTarget: /** 删除目标并停止其任务。 */ (id: string) => request<void>('/push/targets/' + encodeURIComponent(id), { method: 'DELETE' }),
+    targetExports: /** 读取指定目标的授权清单和版本。 */ (id: string, signal?: AbortSignal) => request<PushExports>('/push/targets/' + encodeURIComponent(id) + '/exports', { signal }),
+    saveTargetExports: /** 提交该版本对应的直播和回放权限。 */ (id: string, sources: PushGrant[], version: string) =>
       request<PushExports>('/push/targets/' + encodeURIComponent(id) + '/exports', { method: 'PUT', body: { sources, version } }),
     /** 读取推流配置和当前连接状态。 */
     config: (signal?: AbortSignal) => request<PushStatus>('/push/config', { signal }),
@@ -147,14 +147,14 @@ export const api = {
   update: (token: string, body: Partial<StreamDraft>) => request<Stream>(streamPath(token), { method: 'PUT', body }),
   /** 移除指定视频源记录。 */
   remove: (token: string, confirmation: string) => request<void>(streamPath(token), { method: 'DELETE', body: { confirmation } }),
-  deletion: (token: string, signal?: AbortSignal) =>
-    request<{ confirmation: string; count: number; sizeBytes: number }>(streamPath(token) + '/deletion', { signal }),
-  distribution: (token: string, credentials = false, signal?: AbortSignal) =>
+  deletion: /** 读取本次删除的确认值和受影响文件。 */ (token: string, signal?: AbortSignal) =>
+    request<{ confirmation: string; createdAt: string; count: number; sizeBytes: number }>(streamPath(token) + '/deletion', { signal }),
+  distribution: /** 按需获取含凭据的分发地址。 */ (token: string, credentials = false, signal?: AbortSignal) =>
     request<{ url: string; clients: RtspClient[] }>(streamPath(token) + '/distribution' + (credentials ? '?credentials=true' : ''), { signal }),
-  rtspSettings: (signal?: AbortSignal) => request<DistributionSettings>('/settings/rtsp', { signal }),
-  saveRtspSettings: (body: { host: string; username: string; password: string }) =>
+  rtspSettings: /** 读取不含密码的分发设置。 */ (signal?: AbortSignal) => request<DistributionSettings>('/settings/rtsp', { signal }),
+  saveRtspSettings: /** 更新外部主机和全局凭据。 */ (body: { host: string; username: string; password: string }) =>
     request<DistributionSettings>('/settings/rtsp', { method: 'PUT', body }),
-  cameraHistory: (token: string, signal?: AbortSignal) =>
+  cameraHistory: /** 查询该源最近的离线时段。 */ (token: string, signal?: AbortSignal) =>
     request<{ items: CameraOutage[] }>(streamPath(token) + '/camera-history', { signal }),
   /** 使用编辑中的参数测试连接，保留已保存的配置。 */
   test: (token: string, body?: Partial<Pick<StreamDraft, 'rtspUrl' | 'transport'>>, signal?: AbortSignal) =>

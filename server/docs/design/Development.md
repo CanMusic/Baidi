@@ -21,7 +21,7 @@ Server 的 `pnpm run dev` 使用回环免登录模式。Edge 在本端目录创�
 | Edge | `http://localhost:5173` | `127.0.0.1:18181` | `edge/data/` |
 | Server | `http://127.0.0.1:5174` | `127.0.0.1:18182` | `server/data/` |
 
-开发命令先编译后端，再启动 API 和 Vite。修改后端后重新启动。Vite 代理 `/api`。Edge 需要本机 go2rtc、FFmpeg 和对应的推流程序才能运行完整媒体链路。媒体联调优先使用[隔离验收环境](../../tests/README.md)。生产镜像的管理端口仍为 8080。
+开发命令先编译后端，再启动 API 和 Vite。修改后端后重新启动。Vite 代理 `/api`。Edge 需要本机 go2rtc、FFmpeg 和对应的推流程序才能运行完整媒体链路。外部 RTSP 和 MP4 需要应用 `edge/deploy/go2rtc/` 中补丁的固定版本。配置见 `edge/deploy/go2rtc.yaml`。裸机运行时将 `exec.webrtsp_media` 指向 `edge/data/media/` 的绝对路径。内部监听 127.0.0.1:8554，外部分发监听 8556。使用容器将宿主 8554 映射到 8556。媒体联调优先使用[隔离验收环境](../../tests/README.md)。生产镜像的管理端口仍为 8080。
 
 ## 目录与职责
 

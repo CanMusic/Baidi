@@ -46,15 +46,15 @@ export function TimelinePlayer({ files, from, to, timeZone, content, startAt }: 
   }
 
   return <div className="overflow-hidden rounded-xl border border-line bg-surface">
-    {view ? <RecordingPlayer key={view.attempt} source={view.source} fileId={view.fileId} offset={view.offset}
-      onEnded={() => { if (view.end < latest) void seek(view.end) }}
+    {view ? <RecordingPlayer attempt={view.attempt} source={view.source} fileId={view.fileId} offset={view.offset}
+      onEnded={/** 片段结束后查找下一段可用录像。 */ () => { if (view.end < latest) void seek(view.end) }}
       onTime={seconds => setPosition(view.start + seconds * 1000)} />
       : <div className="grid aspect-video max-h-[45vh] place-items-center bg-black text-sm text-slate-300">
         {segments.length > 0 ? 'Select a time to play' : 'No completed recordings'}
       </div>}
     <div className="p-4">
       <div className="relative h-6 overflow-hidden rounded bg-slate-400/40">
-        {segments.map(segment => <span key={segment.file.id} aria-hidden className="absolute inset-y-0 bg-cyan-600"
+        {segments.map(/** 按片段在查询区间的占比绘制色条。 */ segment => <span key={segment.file.id} aria-hidden className="absolute inset-y-0 bg-cyan-600"
           style={{ left: (Math.max(start, segment.start) - start) / width * 100 + '%',
             width: (Math.min(end, segment.end) - Math.max(start, segment.start)) / width * 100 + '%' }} />)}
         <input type="range" aria-label="Recording timeline" aria-valuetext={time.format(position)} min={start} max={end} step={1000}

@@ -131,6 +131,28 @@ test('两个 Edge 和两个 Cloud 交叉授权，分块回放校验 Range、应�
   await json(await first.call('/streams/shared', 'PUT', { enabled: false }));
   await ready(async () => (await json(await one.call('/streams'))).items.length === 0);
 
+  for (const selection of [{ startAt: '2026-02-30T15:00:00Z' }, { from: list.to, to: list.from },
+    { startAt: list.to, to: list.to }, { fileId: 'new', from: list.from }]) {
+    assert.equal((await vod('/playback/sessions', 'POST', { sourceId: eastOne.id, ...selection })).status, 400);
+  }
+  const timeline = await json(await vod('/playback/sessions', 'POST', { sourceId: eastOne.id, startAt: list.from }), 201);
+  const timelinePath = '/playback/sessions/' + timeline.id;
+  async function access(file) {
+    return json(await vod(timelinePath + '/files/' + file + '/access', 'POST', {}));
+  }
+  const playback = await access('new');
+  const media = await fetch(playback.url, { headers: { range: 'bytes=32-64' } });
+  assert.equal(media.status, 206);
+  assert.deepEqual(Buffer.from(await media.arrayBuffer()), bytes.subarray(32, 65));
+  const renewed = await json(await vod(timelinePath + '/keepalive', 'POST'));
+  assert.ok(renewed.expiresAt > playback.expiresAt);
+  const historical = await access('old');
+  assert.equal((await fetch(historical.url)).status, 404);
+  assert.equal((await fetch(playback.url)).status, 403);
+  const restarted = await access('new');
+  assert.equal((await fetch(restarted.url, { method: 'HEAD' })).status, 200);
+  assert.equal((await vod(timelinePath, 'DELETE')).status, 204);
+  assert.equal((await fetch(restarted.url)).status, 403);
   const session = await json(await vod('/playback/sessions', 'POST', { sourceId: eastOne.id, fileId: 'new' }), 201);
   const sessionKey = new URLSearchParams(new URL(session.url).hash.slice(1)).get('session');
   const player = api(one.base, { authorization: 'Bearer ' + sessionKey, 'x-player-id': 'a'.repeat(43) });

@@ -35,7 +35,7 @@ function streamColumns(onPlay: (id: string) => void): Col<Stream>[] {
         {row.connected ? 'Online' : row.reconnecting ? 'Reconnecting' : 'Offline'}
       </StatusMark>,
     },
-    { key: 'camera', title: 'Camera', render: row => <StatusMark tone={row.camera === 'online' ? 'active' : 'neutral'}>
+    { key: 'camera', title: 'Camera', render: /** 独立展示摄像机端口状态。 */ row => <StatusMark tone={row.camera === 'online' ? 'active' : 'neutral'}>
       {row.camera === 'online' ? 'Online' : row.camera === 'offline' ? 'Offline' : row.camera === 'disabled' ? 'Disabled' : 'Unknown'}
     </StatusMark> },
     {
@@ -73,6 +73,7 @@ export function StreamsPage() {
   const active = items.find(item => item.id === playing)
   /** 关闭当前Stream视图并清理临时状态。 */
   const close = () => setPlaying(undefined)
+  /** 保存网格或列表显示偏好。 */
   const changeView = (next: 'grid' | 'list') => { setView(next); localStorage.setItem('baidi-stream-view', next) }
 
   return <>

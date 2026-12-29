@@ -118,7 +118,7 @@ function useStreamColumns({ pendingRows, onAction, onFavorite }: RowActions) {
       }),
       helper.display({
         id: 'camera', header: 'Camera',
-        cell: ({ row }) => {
+        cell: /** 显示摄像机端口状态及历史入口。 */ ({ row }) => {
           const stream = row.original
           const state = stream.cameraState ?? 'unknown'
           return <div className="flex items-center gap-1">
@@ -131,7 +131,7 @@ function useStreamColumns({ pendingRows, onAction, onFavorite }: RowActions) {
       }),
       helper.display({
         id: 'rtsp-clients', header: 'RTSP clients',
-        cell: ({ row }) => row.original.rtspClients === undefined ? '—' :
+        cell: /** 显示外部 RTSP 客户端数量。 */ ({ row }) => row.original.rtspClients === undefined ? '—' :
           <IconButton label="RTSP distribution" onClick={() => onAction('distribution', row.original)}>{row.original.rtspClients}</IconButton>,
       }),
       helper.accessor(row => row.status.clients, { id: 'web-clients', header: 'Web clients' }),

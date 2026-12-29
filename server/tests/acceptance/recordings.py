@@ -10,7 +10,6 @@ import tempfile
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from fixture import Fixture
 from playback import Api, DEFAULT_URL, FIXTURE_HOST, FIXTURE_RTSP_PORT, FIXTURE_API_PORT, ROOT, compose_command
@@ -26,13 +25,13 @@ def check_browser(browser, api, token):
                 'const v = document.querySelector("video"); return v?.videoWidth > 0 && v.currentTime > 0.3'))
         browser.navigate(api.base_url + '/recordings?tab=files&token=' + token)
         eventually('录像文件回放按钮', lambda: browser.execute(
-            'const button = document.querySelector("button[aria-label=回放]"); if (!button) return false; button.click(); return true'))
+            r'const button = document.querySelector("button[aria-label=\"Play recording\"]"); if (!button) return false; button.click(); return true'))
         eventually('录像开始回放', lambda: browser.execute(
             'const v = document.querySelector("video"); if (!v) return false; v.muted = true; v.play().catch(() => {}); return v.videoWidth > 0 && v.currentTime > 0.3'))
         browser.execute('const v = document.querySelector("video"); v.pause(); v.currentTime = Math.min(2, v.duration / 2)')
         eventually('录像进度跳转', lambda: browser.execute(
             'const v = document.querySelector("video"); return !v.seeking && v.currentTime > 0.7 && v.readyState >= 2'))
-        download = browser.execute('return document.querySelector("a[aria-label=下载]")?.href')
+        download = browser.execute('return document.querySelector("a[aria-label=Download]")?.href')
         assert download and download.endswith('?download=true'), download
     finally:
         browser.navigate('about:blank')
@@ -66,7 +65,7 @@ def check_recordings(args, api, fixture):
         return api.call(records + 'sessions?token=' + token)['items']
 
     def files():
-        return api.call(records + 'files?token=' + token)['items']
+        return api.call(records + 'files?pageSize=100&token=' + token)['items']
 
     def session_pair():
         items = sessions()
@@ -74,17 +73,11 @@ def check_recordings(args, api, fixture):
 
     def complete_pair():
         items = files()
-        return items if {item['kind'] for item in items} >= {'manual', 'scheduled'} else None
+        return items if {item['kind'] for item in items} >= {'manual', 'rolling'} else None
 
     try:
-        zone = api.call(records + 'plans')['timeZone']
-        now = datetime.now(ZoneInfo(zone))
-        api.call(records + 'plans', 'POST', {
-            'token': token, 'name': '验收计划', 'enabled': True, 'days': list(range(1, 8)),
-            'startTime': (now - timedelta(minutes=1)).strftime('%H:%M'),
-            'endTime': (now + timedelta(minutes=30)).strftime('%H:%M'),
-        }, 201)
-        eventually('计划录像出帧', lambda: any(item['kind'] == 'scheduled' and item['status'] == 'recording' for item in sessions()))
+        api.call(records + 'rolling', 'PUT', {'tokens': [token], 'enabled': True})
+        eventually('滚动录像出帧', lambda: any(item['kind'] == 'rolling' and item['status'] == 'recording' for item in sessions()))
         manual = api.call(records + 'sessions', 'POST', {'token': token}, 201)
         conflict = api.call(records + 'sessions', 'POST', {'token': token}, 409)
         assert conflict['error']['code'] == 'MANUAL_RECORDING_EXISTS', conflict
@@ -92,8 +85,17 @@ def check_recordings(args, api, fixture):
         fixture.check_readers('av', 1)
         status = api.call('system/status')
         assert status['clients'] == 0 and status['activeStreams'] == 1 and status['recordingCount'] == 2, status
+        if args.full_segment:
+            complete = eventually('滚动录像自动分段', complete_pair, timeout=1860)
+            rolling = next(item for item in complete if item['kind'] == 'rolling')
+            assert abs(rolling['durationSeconds'] - 1800) < 5, rolling
+        else:
+            eventually('手动录像自动分段', files, timeout=45)
+            api.call(records + 'rolling', 'PUT', {'tokens': [token], 'enabled': False})
+            complete = eventually('停录后保留滚动录像末段', complete_pair)
+            api.call(records + 'rolling', 'PUT', {'tokens': [token], 'enabled': True})
+            eventually('恢复滚动录像', session_pair)
         original_ids = {item['id'] for item in sessions()}
-        complete = eventually('两路输出完整分段', complete_pair, timeout=45)
         file = complete[-1]
         digest = check_file(api, file, token)
         start = datetime.fromisoformat(file['createdAt'])
@@ -101,7 +103,9 @@ def check_recordings(args, api, fixture):
                             'to': (start + timedelta(milliseconds=1)).isoformat(timespec='milliseconds')})
         matches = api.call(records + 'files?' + params)['items']
         assert any(item['id'] == file['id'] for item in matches), matches
-        assert all(item['kind'] == file['kind'] and item['createdAt'] == file['createdAt'] for item in matches), matches
+        assert all(item['kind'] == file['kind'] and datetime.fromisoformat(item['endedAt']) > start
+                   and datetime.fromisoformat(item['createdAt']) < start + timedelta(milliseconds=1)
+                   for item in matches), matches
         print('两路录像共用一个上游，录像不计作观众，MP4 音视频可解码，Range 和下载通过', digest, flush=True)
         for name in args.browser:
             with browser_session(name, args.chrome_driver) as browser:
@@ -115,16 +119,14 @@ def check_recordings(args, api, fixture):
         eventually('容器重启后恢复两路相同会话', recovered, timeout=45)
         new_files = {item['id'] for item in files()}
         api.call(records + 'sessions/' + manual['id'] + '/stop', 'POST', expected=204)
-        assert [item['kind'] for item in sessions()] == ['scheduled']
+        assert [item['kind'] for item in sessions()] == ['rolling']
         assert {item['id'] for item in files()} - new_files
         fixture.check_readers('av', 1)
         print('容器重启后继续原会话并开新段，停止一路保存末段，另一路继续', flush=True)
     finally:
-        api.call('streams/' + token, 'DELETE', expected=204)
-        assert files(), '删除视频源后应保留历史录像'
+        api.delete(token)
+        assert not files(), '删除源后应清空关联录像'
         fixture.check_readers('av', 0)
-        for file in files():
-            api.call(records + 'files/' + file['id'], 'DELETE', expected=204)
 
 
 def check_g711(api, fixture):
@@ -141,13 +143,13 @@ def check_g711(api, fixture):
         check_file(api, file, token)
         print('G.711 音轨转为 AAC，录像可解码', flush=True)
     finally:
-        api.call('streams/' + token, 'DELETE', expected=204)
-        for file in api.call(files + '?token=' + token)['items']:
-            api.call(files + '/' + file['id'], 'DELETE', expected=204)
+        api.delete(token)
+        assert not api.call(files + '?token=' + token)['items']
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full-segment', action='store_true', help='等待完整的 30 分钟滚动分段')
     parser.add_argument('--url', default=DEFAULT_URL)
     parser.add_argument('--fixture-rtsp-port', type=int, default=FIXTURE_RTSP_PORT)
     parser.add_argument('--fixture-api-port', type=int, default=FIXTURE_API_PORT)

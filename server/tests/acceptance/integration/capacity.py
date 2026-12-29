@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import time
 
-from api import Api, wait
+from api import wait
 from lab import Lab
 from verify import Player
 
@@ -45,8 +45,7 @@ class Viewer:
         assert time.monotonic() - self.updated < 10, "分片停止更新"
 
 
-def measure(lab):
-    cloud = Api(lab.cloud_url).login(lab.credentials["cloud"])
+def measure(lab, cloud):
     sources = cloud.call("streams")["items"]
     counts = Counter(s["nodeId"] for s in sources if s["connected"])
     assert len(counts) == 10 and set(counts.values()) == {100}, counts
@@ -81,7 +80,9 @@ def measure(lab):
     entries = (json.loads(line) for line in logs.splitlines() if line.startswith("{"))
     sizes = [entry["bytes"] for entry in entries if entry.get("event") == "push.cache.released"]
     assert len(sizes) == 20 and min(sizes) > 0, sizes
-    assert min(v.segments for v in viewers) >= DURATION // 2 - 3
+    counts = Counter(v.segments for v in viewers)
+    print(f'客户端分片数分布 {dict(sorted(counts.items()))}', flush=True)
+    assert min(counts) >= DURATION // 2 - 3, counts
     print(f"通过  100 客户端持续拉取 {elapsed:.1f} 秒，合计收到 {sum(v.received for v in viewers)/2**20:.1f} MiB")
     print(f"停止时缓存合计 {sum(sizes)/2**20:.1f} MiB，单路最大 {max(sizes)/2**20:.1f} MiB")
 
@@ -89,7 +90,7 @@ def measure(lab):
 if __name__ == "__main__":
     stack = Lab(capacity=True)
     try:
-        stack.up()
-        measure(stack)
+        cloud = stack.up()
+        measure(stack, cloud)
     finally:
         stack.down(reset=True)

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
-  title: Baidi Server 直播接口
-  version: 1.0.0
+  title: Baidi Server 直播与录像回放接口
+  version: 1.1.0
   description: 后端持有应用密钥和应用令牌。浏览器使用单次观看的播放凭据。
 servers:
   - url: http://127.0.0.1:18082
@@ -229,6 +229,181 @@ paths:
           $ref: '#/components/responses/Missing'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/playback/sources:
+    get:
+      operationId: listPlaybackSources
+      summary: 列出双重授权的回放源
+      responses:
+        '200':
+          description: 回放源和节点状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { $ref: '#/components/schemas/SourceId' }
+                        name: { type: string }
+                        nodeName: { type: string }
+                        connected: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: 应用没有回放权限 }
+  /api/playback/files:
+    get:
+      operationId: listRecordings
+      summary: 按 Edge 所在时区查询已完成录像
+      parameters:
+        - name: sourceId
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/SourceId' }
+        - { name: date, in: query, schema: { type: string, format: date } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: kind, in: query, schema: { type: string, enum: [manual, rolling] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: 查询区间内的录像，含跨日片段
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  timeZone: { type: string }
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  total: { type: integer }
+                  page: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        kind: { type: string, enum: [manual, rolling] }
+                        createdAt: { type: string, format: date-time }
+                        endedAt: { type: string, format: date-time }
+                        sizeBytes: { type: integer, format: int64 }
+                        durationSeconds: { type: number }
+        '403': { description: 没有回放权限 }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/playback/sessions:
+    post:
+      operationId: createPlaybackSession
+      summary: 创建回放会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceId]
+              description: 指定单个文件时不得同时指定起播时间
+              properties:
+                sourceId: { $ref: '#/components/schemas/SourceId' }
+                fileId: { type: string }
+                startAt: { type: string, format: date-time }
+      responses:
+        '201':
+          description: 会话和 iframe 入口
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, url, expiresAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  url: { type: string, format: uri }
+                  expiresAt: { $ref: '#/components/schemas/ExpiresAt' }
+        '400': { description: 录像选择或时间无效 }
+        '403': { description: 没有回放权限 }
+  /api/playback/sessions/{id}/keepalive:
+    post:
+      operationId: renewPlaybackSession
+      summary: 每 30 秒续期回放会话
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 会话和当前播放地址已续期
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expiresAt: { $ref: '#/components/schemas/ExpiresAt' }
+        '404': { $ref: '#/components/responses/Missing' }
+  /api/playback/sessions/{id}:
+    delete:
+      operationId: endPlaybackSession
+      summary: 结束会话并取消文件回传
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '204': { description: 会话已结束 }
+  /api/playback/sessions/{id}/files/{fileId}/access:
+    post:
+      operationId: getRecordingAccess
+      summary: 获取指定文件的播放或下载地址
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - { name: fileId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                download: { type: boolean, default: false }
+      responses:
+        '200':
+          description: 仅供当前会话使用的文件地址
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresAt]
+                properties:
+                  url: { type: string, format: uri }
+                  expiresAt: { $ref: '#/components/schemas/ExpiresAt' }
+        '403': { description: 文件与会话不符或已撤权 }
+  /api/playback/content/{ticket}:
+    parameters:
+      - { name: ticket, in: path, required: true, schema: { type: string } }
+      - { name: Range, in: header, schema: { type: string }, example: 'bytes=0-1023' }
+    get:
+      operationId: readRecording
+      summary: 使用短时地址读取录像
+      security: []
+      responses:
+        '200':
+          description: 完整录像
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '206':
+          description: 单个字节区间
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '403': { description: 地址无效或已过期 }
+        '416': { description: 字节范围无效 }
+    head:
+      operationId: inspectRecording
+      summary: 获取录像长度和范围信息
+      security: []
+      responses:
+        '200': { description: 完整文件响应头 }
+        '206': { description: 单个字节区间响应头 }
+        '403': { description: 地址无效或已过期 }
+        '416': { description: 字节范围无效 }
 components:
   securitySchemes:
     ClientCredentials:

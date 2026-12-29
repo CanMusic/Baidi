@@ -56,7 +56,7 @@ export class Recordings {
     this.index = new RecordingIndex(this.repo, this.files, logger, settings.retryMs);
   }
 
-  /** 获取录像计划使用的时区。 */
+  /** 获取录像日期查询使用的时区。 */
   get timeZone() { return this.configuration().timeZone; }
 
   /** 恢复未完成的录像并启动定时调度。 */
@@ -134,15 +134,15 @@ export class Recordings {
 
   /** 一次提交多个源的滚动录像开关。 */
   setRolling(tokens: string[], enabled: boolean) {
-    return this.serial(async () => {
+    return this.serial(/** 批量保存滚动开关后重新调度。 */ async () => {
       this.store.setRolling(tokens, enabled);
       return this.reconcileAfterCommit({ operation: 'rolling-switch', count: tokens.length }, { items: tokens });
     });
   }
 
-  /** 停止会话并处理当前计划窗口。 */
+  /** 停止会话，滚动录像同时关闭自动录制。 */
   stop(id: string) {
-    return this.serial(/** 停止会话并保留本次计划的停止标记。 */ async () => {
+    return this.serial(/** 串行更新开关并停止对应任务。 */ async () => {
       const session = this.sessions().find(item => item.id === id);
       if (!session) throw missing('Recording session');
       if (session.kind === 'rolling') {

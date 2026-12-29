@@ -1,27 +1,10 @@
-# Server 直播 HTTP API
+# Server 直播和录像回放 HTTP API
 
 基础地址为 `https://changfeng.space365.cc/webrtsp`。联调时使用 `http://127.0.0.1:18082`。以下路径均追加到基础地址后。保留 `/webrtsp` 等路径前缀。接口定义见 [OpenAPI](openapi.yaml)。
 
-## 后端接口
+## 直播和应用令牌
 
-应用可访问全部已发布源。Changfeng 后端根据登录用户过滤列表，创建会话前再次校验权限。后端保存用户与会话的对应关系。应用密钥和应用令牌仅保存在后端。
-
-## 录像回放
-
-Cloud 提供按节点授权的回放接口。第三方应用必须同时拥有应用回放权限和 Edge 对应 Token 的回放权限。
-
-| 方法和路径 | 用途 |
-| --- | --- |
-| `GET /api/playback/sources` | 返回已授权回放源和 Edge 在线状态。 |
-| `GET /api/playback/files?sourceId=...&date=YYYY-MM-DD` | 查询指定 Edge 当地日期的完成文件，包含时间轴起止和时区。 |
-| `POST /api/playback/sessions` | 创建固定源的回放会话。可传 `fileId` 锁定手动文件。 |
-| `POST /api/playback/sessions/:id/keepalive`、`DELETE /api/playback/sessions/:id` | 续期或结束回放会话。 |
-| `POST /api/playback/sessions/:id/files/:fileId/access` | 为当前会话签发短时播放或下载地址。 |
-| `GET /api/playback/content/:ticket`、`HEAD /api/playback/content/:ticket` | 读取带 Range 的 MP4。Cloud 按块从 Edge 取回内容。 |
-| `GET /api/playback/player/files` | iframe 播放器按日期查询当前会话文件。 |
-| `POST /api/playback/player/files/:fileId/access` | iframe 播放器换取当前文件短时地址。 |
-
-回放会话默认 90 秒，需要每 30 秒续期。播放器绑定首个 `X-Player-Id`。切换文件会撤销上一文件的读取。撤权、节点断线、源删除和会话结束会取消在途回传。
+服务只返回 Edge 和应用同时授权的源。Changfeng 后端根据登录用户过滤列表，创建会话前再次校验权限。后端保存用户与会话的对应关系。应用密钥和应用令牌仅保存在后端。
 
 ### 1. 获取应用令牌
 
@@ -82,7 +65,26 @@ grant_type=client_credentials
 
 ## 播放器接口
 
-用 `GET` 访问 `hlsUrl` 和清单引用的文件。每个请求均须携带 `Authorization: Bearer <playbackToken>` 和 `X-Player-Id`。具体规则见[自有播放器](Playback.md#自有播放器)。清单成功返回 `application/vnd.apple.mpegurl`，初始化段返回 `video/mp4`，分片返回 `video/iso.segment`。仅 HLS 播放路径允许跨域访问。预检 `OPTIONS` 返回 `204`。
+用 `GET` 访问 `hlsUrl` 和清单引用的文件。每个请求均须携带 `Authorization: Bearer <playbackToken>` 和 `X-Player-Id`。具体规则见[自有播放器](Playback.md#自有播放器)。清单成功返回 `application/vnd.apple.mpegurl`，初始化段返回 `video/mp4`，分片返回 `video/iso.segment`。HLS 和回放内容路径允许跨域访问。预检 `OPTIONS` 返回 `204`。
+
+## 录像回放
+
+Cloud 提供按节点授权的回放接口。第三方应用必须同时拥有应用回放权限和 Edge 对应 Token 的回放权限。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /api/playback/sources` | 返回已授权回放源和 Edge 在线状态。 |
+| `GET /api/playback/files?sourceId=...&date=YYYY-MM-DD` | 查询指定 Edge 当地日期的完成文件，包含时间轴起止和时区。 |
+| `POST /api/playback/sessions` | 创建固定源的回放会话。可选 `fileId` 或 `startAt`。 |
+| `POST /api/playback/sessions/:id/keepalive`、`DELETE /api/playback/sessions/:id` | 续期或结束回放会话。 |
+| `POST /api/playback/sessions/:id/files/:fileId/access` | 为当前会话签发短时播放或下载地址。 |
+| `GET /api/playback/content/:ticket`、`HEAD /api/playback/content/:ticket` | 读取带 Range 的 MP4。Cloud 按块从 Edge 取回内容。 |
+| `GET /api/playback/player/files` | iframe 播放器按日期查询当前会话文件。 |
+| `POST /api/playback/player/files/:fileId/access` | iframe 播放器换取当前文件短时地址。 |
+
+后端使用与直播相同的应用令牌。创建会话时提交 `sourceId`。传 `fileId` 可锁定一个已完成的文件。按时间轴起播时传带时区的 `startAt`。响应包含 `id`、`url` 和 `expiresAt`。将完整的 `url` 用作 iframe 地址。
+
+后端每 30 秒续期一次。90 秒未续期时会话失效。当前播放地址随会话续期，支持拖动时再次请求 Range。下载时提交 `{"download":true}`。下载地址最长有效 90 秒，续期不延长下载地址的有效期。播放器绑定首个 `X-Player-Id`。切换文件会撤销上一文件的读取。撤权、节点断线、源删除和会话结束会取消在途回传。
 
 ## 错误处理
 

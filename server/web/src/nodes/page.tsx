@@ -23,9 +23,9 @@ function nodeColumns(onAction: (action: NodeAction) => void): Col<PushNode>[] {
   return [
     {
       key: 'name', title: 'Edge',
-      /** Sort Edges by name。 */
+      /** 按中文名称比较节点。 */
       sort: (a, b) => a.name.localeCompare(b.name, 'zh-CN'),
-      /** Show the Edge name and identifier。 */
+      /** 显示节点名称和标识。 */
       render: node => <div className="min-w-40">
         <p className="font-medium">{node.name}</p>
         <p className="mt-1 break-all font-mono text-xs text-muted">{node.id}</p>
@@ -33,14 +33,14 @@ function nodeColumns(onAction: (action: NodeAction) => void): Col<PushNode>[] {
     },
     {
       key: 'status', title: 'Status',
-      /** Use green for online Edges and amber for reconnecting Edges. */
+      /** 区分节点停用和离线。 */
       render: node => <StatusMark tone={!node.enabled ? 'neutral' : node.connected ? 'active' : node.reconnecting ? 'warning' : 'bad'}>
         {nodeStatus(node)}
       </StatusMark>,
     },
     {
       key: 'actions', title: 'Actions',
-      /** Keep Edge actions and the Stream entry together. */
+      /** 显示节点的可用管理操作。 */
       render: node => <div className="flex items-center gap-1">
         <Button asChild size="sm" variant="outline"><Link to={`/?nodeId=${encodeURIComponent(node.id)}`}>View Streams</Link></Button>
         <Button size="sm" variant="ghost" onClick={() => onAction({ kind: 'edit', node })}>Edit</Button>
@@ -93,7 +93,7 @@ export function NodesPage() {
   )
 }
 
-/** Edit an Edge and show newly issued credentials. */
+/** 管理节点配置和密钥签发操作。 */
 function NodeDialog({ action, close, refresh, onIssued }: { action: NodeAction; close: () => void; refresh: () => void; onIssued: (issued: IssuedPushNode) => void }) {
   const node = action.kind === 'create' ? undefined : action.node
   const [name, setName] = useState(node?.name ?? '')
@@ -124,7 +124,7 @@ function NodeDialog({ action, close, refresh, onIssued }: { action: NodeAction; 
   }
 
   return (
-    <Modal title={titles[action.kind]} onClose={/** Close the Edge dialog when idle. */ () => { if (!busy) close() }}>
+    <Modal title={titles[action.kind]} onClose={/** 保存期间禁止关闭对话框。 */ () => { if (!busy) close() }}>
       <form className="grid gap-4 p-6" onSubmit={submit}>
         {(action.kind === 'create' || action.kind === 'edit') && (
           <>

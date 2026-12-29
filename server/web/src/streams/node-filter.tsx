@@ -3,7 +3,7 @@ import { Checkbox, Popover } from 'radix-ui'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '../ui/cn'
 
-/** Filter Streams by one or more Edges。 */
+/** 按节点筛选视频源。 */
 export function NodeFilter({ nodes, selectedIds, onChange }: {
   nodes: { id: string; name: string }[]
   selectedIds?: string[]
@@ -16,7 +16,7 @@ export function NodeFilter({ nodes, selectedIds, onChange }: {
     : selected.length === 0 ? 'No Edge selected'
       : `Selected ${selected.length} Edges`
 
-  /** Update the selected Edges。 */
+  /** 切换某一节点的选中状态。 */
   const setNodeSelected = (nodeId: string, checked: boolean) => {
     const next = new Set(selected)
     if (checked) next.add(nodeId)

@@ -42,8 +42,18 @@ function SourceRecordings({ source, date }: { source: string; date: string }) {
   const [player, setPlayer] = useState<{ name: string; url: string }>()
   const [actionError, setActionError] = useState('')
   const session = useRef<Promise<{ id: string }> | undefined>(undefined)
+  // 关闭播放器时立即解除录像占用，独立的下载仍可继续。
+  const downloads = useRef<Promise<{ id: string }> | undefined>(undefined)
   const mounted = useRef(true)
-  const load = useCallback(async (signal: AbortSignal) => {
+
+  /** 先移除旧会话，避免旧请求影响下一次播放。 */
+  function close(ref: typeof session) {
+    const owner = ref.current
+    ref.current = undefined
+    void owner?.then(item => recordings.close(item.id)).catch(() => {})
+  }
+
+  const load = useCallback(/** 合并各页结果供时间轴和列表使用。 */ async (signal: AbortSignal) => {
     const first = await recordings.files(source, date, 1, signal)
     const items = [...first.items]
     for (let page = 2; items.length < first.total; page++) {
@@ -54,27 +64,35 @@ function SourceRecordings({ source, date }: { source: string; date: string }) {
     return { ...first, items }
   }, [source, date])
   const { data, error, pending } = usePolledQuery(load)
-  useEffect(() => {
+  useEffect(/** 随页面生命周期管理会话续期。 */ () => {
     mounted.current = true
-    const timer = window.setInterval(() => {
-      void session.current?.then(item => recordings.keep(item.id)).catch(() => { session.current = undefined })
+    const timer = window.setInterval(/** 续期失败时丢弃失效会话。 */ () => {
+      for (const ref of [session, downloads]) {
+        const owner = ref.current
+        void owner?.then(item => recordings.keep(item.id)).catch(/** 忽略旧会话的延迟错误。 */ () => {
+          if (ref.current === owner) close(ref)
+        })
+      }
     }, 30_000)
-    return () => {
+    return /** 停止续期并通知服务端结束回放。 */ () => {
       mounted.current = false
       window.clearInterval(timer)
-      void session.current?.then(item => recordings.close(item.id)).catch(() => {})
+      close(session)
+      close(downloads)
     }
   }, [])
 
   /** 获取文件地址，连续浏览同一来源时复用会话。 */
   async function access(file: string, download = false) {
     setActionError('')
-    session.current ??= recordings.create(source).catch(error => { session.current = undefined; throw error })
-    const owner = await session.current
-    if (!mounted.current) throw new Error('Playback was closed.')
-    try { return (await recordings.access(owner.id, file, download)).url }
-    catch (cause) {
-      if (cause instanceof Error && 'status' in cause && cause.status === 404) session.current = undefined
+    const ref = download ? downloads : session
+    const pending = ref.current ??= recordings.create(source)
+    try {
+      const owner = await pending
+      if (!mounted.current || pending !== ref.current) throw new Error('Playback was closed.')
+      return (await recordings.access(owner.id, file, download)).url
+    } catch (cause) {
+      if (ref.current === pending) close(ref)
       throw cause
     }
   }
@@ -93,20 +111,20 @@ function SourceRecordings({ source, date }: { source: string; date: string }) {
   }
 
   const columns: Col<File>[] = [
-    { key: 'name', title: 'Name', render: file => file.name },
-    { key: 'kind', title: 'Type', render: file => file.kind === 'manual' ? 'Manual' : 'Rolling' },
-    { key: 'start', title: 'Started at', render: file => new Date(file.createdAt).toLocaleString(undefined, { timeZone: data?.timeZone }) },
-    { key: 'size', title: 'Size', render: file => (file.sizeBytes / 1024 ** 2).toFixed(2) + ' MiB' },
-    { key: 'actions', title: 'Actions', render: file => <div className="flex gap-1">
+    { key: 'name', title: 'Name', render: /** 显示录像名称。 */ file => file.name },
+    { key: 'kind', title: 'Type', render: /** 区分手动录像和滚动录像。 */ file => file.kind === 'manual' ? 'Manual' : 'Rolling' },
+    { key: 'start', title: 'Started at', render: /** 按录像所属时区显示开始时间。 */ file => new Date(file.createdAt).toLocaleString(undefined, { timeZone: data?.timeZone }) },
+    { key: 'size', title: 'Size', render: /** 将字节数换算为兆字节。 */ file => (file.sizeBytes / 1024 ** 2).toFixed(2) + ' MiB' },
+    { key: 'actions', title: 'Actions', render: /** 提供播放和下载操作。 */ file => <div className="flex gap-1">
       <IconButton label="Play recording" onClick={() => void open(file)}><Play /></IconButton>
       <IconButton label="Download" onClick={() => void open(file, true)}><Download /></IconButton></div> },
   ]
   return <>
     {(error || actionError) && <p role="alert" className="text-sm text-danger">{error || actionError}</p>}
-    {data?.from && data.to && <TimelinePlayer files={data.items.filter(item => item.kind === 'rolling')}
+    {!player && data?.from && data.to && <TimelinePlayer files={data.items.filter(item => item.kind === 'rolling')}
       from={data.from} to={data.to} timeZone={data.timeZone} content={file => access(file.id)} />}
     <TableCard><DataTable label="Recording files" rows={data?.items ?? []} cols={columns}
       rowKey={item => item.id} resetKey={date} pending={pending} empty="No recording files" /></TableCard>
-    {player && <Modal wide title={player.name} onClose={() => setPlayer(undefined)}><RecordingPlayer source={player.url} /></Modal>}
+    {player && <Modal wide title={player.name} onClose={/** 关闭单文件回放并解除占用。 */ () => { setPlayer(undefined); close(session) }}><RecordingPlayer source={player.url} /></Modal>}
   </>
 }

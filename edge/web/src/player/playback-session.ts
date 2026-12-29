@@ -50,6 +50,7 @@ export class PlaybackSession {
   private waitingForRetry = false;
   private authenticationRequired = false;
   private failures = 0;
+  private hasPlayed = false;
   private hidden = false;
 
   /** 同一会话的所有重连使用相同的播放方式和视频元素。 */
@@ -138,6 +139,7 @@ export class PlaybackSession {
   /** 恢复播放后重置退避计数，直播会话不查询管理员接口。 */
   private playing() {
     const { live, token, update } = this.options;
+    this.hasPlayed = true;
     this.failures = 0;
     update({ message: '', state: 'playing' });
     if (live) return;
@@ -155,7 +157,8 @@ export class PlaybackSession {
   private async handleFailure(attempt: number, failure: PlaybackFailure, closeCode?: number) {
     if (!this.isCurrent(attempt)) return;
     const { onFallback, live, token, canSignIn, update } = this.options;
-    if (onFallback && canFallbackToRtc(window.navigator.onLine, closeCode)) {
+    // 已验证可用的 MSE 在断流时继续重试，避免切到网络未开放的 WebRTC。
+    if (onFallback && canFallbackToRtc(window.navigator.onLine, closeCode, this.hasPlayed && failure.retry)) {
       onFallback();
       return;
     }

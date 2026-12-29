@@ -11,7 +11,7 @@ Changfeng 直接部署 Baidi Server。本文称 Server 为 Cloud。产品以稳�
 
 ## 从选择视频源到播放
 
-- Edge 主动连接 Server。控制路径为 `/api/push/streams/control`。握手时认证节点，使用原生 Ping/Pong 心跳。JSON 消息负责源清单、推流启停和状态。Changfeng 公网使用 HTTPS/WSS 443。其他网络模式允许可信网络使用 HTTP 和 WS，HTTPS 默认校验证书。
+- Edge 主动连接 Server。控制路径为 `/api/push/streams/control/v2`。仅在收到 404 时回退到 v1 直播。握手时认证节点，使用原生 Ping/Pong 心跳。JSON 消息负责源清单、推流启停和状态。Changfeng 公网使用 HTTPS/WSS 443。其他网络模式允许可信网络使用 HTTP 和 WS，HTTPS 默认校验证书。
 - Edge 按 Cloud 和视频源授权。Cloud 按第三方应用授权。两层各设直播和录像回放两项独立权限。回放包括查询、播放和下载。第三方应用只可使用两层均已授权的能力。Changfeng 管理最终用户权限。
 - Changfeng 后端申请令牌、查询视频源、创建并维护播放会话。直播前端选用 iframe 或自有 HLS 播放器。两种入口共用同一会话，首个播放器绑定身份。所有 HLS 请求均须携带播放凭据。
 - 首次授权请求播放列表时，Server 按需启动推流。FFmpeg 直接向 `/api/push/streams/{streamId}/` 上传 HLS 清单、初始化段和 fMP4 分片。任务独立授权。H.264 视频保持原码流，H.265 禁止推送。AAC 直接复制，其他音轨转 AAC，无音轨时仅传视频。
@@ -58,4 +58,4 @@ Changfeng 直接部署 Baidi Server。本文称 Server 为 Cloud。产品以稳�
 
 - 验收覆盖 720p 和 1080p 混合推流、10 个节点、每节点 100 路登记源、20 路同时推流和 100 个并发播放器。浏览器覆盖桌面 Chrome、Edge 和 Safari。优先保证稳定性，不设置端到端延迟指标。
 - 向 Changfeng 提供两个镜像、可一键初始化的联调环境和独立接入资料。验证团队在没有实体摄像机的条件下能分别通过 iframe 和自有播放器完成直播接入。
-- 实施时须验证 FFmpeg 原生上传、证书开关、断线恢复、旧任务隔离和跨域播放。缓存上限由容量测试确定。以上均为验收目标，尚无运行结果。
+- 实施时须验证 FFmpeg 原生上传、证书开关、断线恢复、旧任务隔离和跨域播放。缓存上限由容量测试确定。本地验证范围和限制见[媒体验收记录](../../tests/MediaAcceptance.md)。

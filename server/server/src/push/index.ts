@@ -105,7 +105,7 @@ export class PushService {
   playbackSources() {
     const nodes = new Map(this.store.nodes().filter(node => node.enabled).map(node => [node.id, node.name]));
     return [...this.published.values()].filter(source => source.playback && nodes.has(source.nodeId))
-      .map(source => ({ id: source.id, name: source.name, nodeId: source.nodeId, nodeName: nodes.get(source.nodeId),
+      .map(/** 向回放目录提供来源和节点状态。 */ source => ({ id: source.id, name: source.name, nodeId: source.nodeId, nodeName: nodes.get(source.nodeId),
         connected: this.connection(source.nodeId).connected }));
   }
 

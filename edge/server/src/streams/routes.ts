@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { Readable } from 'node:stream';
 import type { VideoReceiver } from './video.js';
 import type { Reachability, CameraState } from './reachability.js';
@@ -56,13 +56,13 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
   /** 返回删除确认和受影响的文件总数及大小。 */
   app.get<Token>('/api/streams/:token/deletion', async request => {
     const stream = store.require(request.params.token, true);
-    return { confirmation: stream.generation, ...recordings.deletionImpact(stream.token) };
+    return { confirmation: stream.generation, createdAt: stream.createdAt, ...recordings.deletionImpact(stream.token) };
   });
 
   /** 标记删除后关闭各类访问。失败时保留记录供后台重试。 */
   app.delete<Token>('/api/streams/:token', async (request, reply) => {
     const { confirmation } = jsonObject(request.body ?? {});
-    await recordings.serial(async () => {
+    await recordings.serial(/** 在录像队列中核对源代次并开始删除。 */ async () => {
       const stream = store.markDeleting(request.params.token, confirmation);
       await remove(stream);
     });
@@ -76,6 +76,7 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
     integrations?.closeSource(token);
     playback.closeStream(token);
     await distribution?.sync();
+    await mp4?.cancel(token);
     await recordings.deleteSource(token);
     await engine.sync({ trigger: 'delete' });
     if (mediaFile) await mp4?.remove(mediaFile);
@@ -87,7 +88,7 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
   /** 继续清理因 I/O 错误或关闭而中断的删除。 */
   async function finishDeletions() {
     for (const stream of store.all().filter(item => item.deleting)) {
-      await recordings.serial(async () => {
+      await recordings.serial(/** 重试前确认当前源仍处于相同的删除流程。 */ async () => {
         const current = store.get(stream.token);
         if (current?.generation !== stream.generation || !current.deleting) return;
         try { await remove(current); } catch (error) {
@@ -98,27 +99,29 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
   }
 
   let cleanupTimer: NodeJS.Timeout | undefined;
-  app.addHook('onReady', async () => {
+  app.addHook('onReady', /** 启动时恢复中断的清理并安排重试。 */ async () => {
     await finishDeletions();
     cleanupTimer = setInterval(() => void finishDeletions().catch(() => {}), 15_000).unref();
   });
-  app.addHook('preClose', async () => { clearInterval(cleanupTimer); });
+  app.addHook('preClose', /** 停止删除任务的定时重试。 */ async () => { clearInterval(cleanupTimer); });
 
   if (mp4 && rtspUrl) {
     app.register(/** 只在 MP4 上传接口接收流式请求正文。 */ async uploads => {
-      uploads.addContentTypeParser('video/mp4', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
-      uploads.post<{ Body: Readable | Buffer; Querystring: Record<string, string> }>('/api/streams/mp4', { bodyLimit: 1024 * 1024 * 1024 }, async (request, reply) => {
-        const source = request.body instanceof Readable ? request.body : Readable.from(Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body as Uint8Array));
-        const signal = uploadSignal(request);
+      uploads.addContentTypeParser('video/mp4', /** 保留原始输入流，由磁盘写入速度控制接收。 */ (_request, stream, done) => done(null, stream));
+      uploads.post<{ Body: Readable; Querystring: Record<string, string> }>('/api/streams/mp4', /** 接收文件和新视频源参数。 */ async (request, reply) => {
+        const source = request.body;
+        if (!(source instanceof Readable)) throw new ApiError(415, 'INVALID_MEDIA_TYPE', 'Provide a video/mp4 request body.');
+        const controller = uploadController(reply);
         const { token, name, pullMode, enabled, rollingEnabled } = request.query;
-        if ((enabled !== undefined && !['true', 'false'].includes(enabled)) ||
+        if (!token || !name || (enabled !== undefined && !['true', 'false'].includes(enabled)) ||
             (rollingEnabled !== undefined && !['true', 'false'].includes(rollingEnabled))) {
           throw new ApiError(400, 'INVALID_INPUT', 'Invalid stream settings.');
         }
         const options = { token, name, pullMode: pullMode ?? 'on-demand', enabled: enabled !== 'false', rollingEnabled: rollingEnabled === 'true' };
-        if (token && store.get(token)) throw new ApiError(409, 'TOKEN_EXISTS', 'This token is already in use.');
-        const stream = await mp4.save(source, Number(request.headers['content-length']), signal, async file => {
-          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, signal, receiveVideo);
+        if (store.get(token)) throw new ApiError(409, 'TOKEN_EXISTS', 'This token is already in use.');
+        const stream = await mp4.save(token, source, Number(request.headers['content-length']), controller, /** 验证候选文件能出帧后再创建源。 */ async file => {
+          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, controller.signal, receiveVideo);
+          controller.signal.throwIfAborted();
           return store.create(options, file);
         });
         await engine.sync(requestContext(request));
@@ -126,13 +129,15 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
         await recordings.refresh();
         return reply.code(201).send(summarize(stream));
       });
-      uploads.put<Token & { Body: Readable | Buffer }>('/api/streams/:token/mp4', { bodyLimit: 1024 * 1024 * 1024 }, async request => {
-        const source = request.body instanceof Readable ? request.body : Readable.from(Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body as Uint8Array));
+      uploads.put<Token & { Body: Readable }>('/api/streams/:token/mp4', /** 使用新文件替换已有 MP4。 */ async (request, reply) => {
+        const source = request.body;
+        if (!(source instanceof Readable)) throw new ApiError(415, 'INVALID_MEDIA_TYPE', 'Provide a video/mp4 request body.');
         const current = store.require(request.params.token);
         if (!current.mediaFile) throw new ApiError(400, 'INVALID_INPUT', 'This stream does not use an MP4 file.');
-        const signal = uploadSignal(request);
-        const stream = await mp4.save(source, Number(request.headers['content-length']), signal, async file => {
-          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, signal, receiveVideo);
+        const controller = uploadController(reply);
+        const stream = await mp4.save(current.token, source, Number(request.headers['content-length']), controller, /** 核对原文件版本后提交已验证的替换文件。 */ async file => {
+          await engine.verifyVideo({ transport: 'tcp', rtspUrl: '', mediaFile: file }, rtspUrl, controller.signal, receiveVideo);
+          controller.signal.throwIfAborted();
           return store.replaceMedia(current, file);
         });
         playback.closeStream(stream.token);
@@ -146,7 +151,7 @@ export function streamRoutes(app: FastifyInstance, store: StreamStore, engine: E
       });
     });
   }
-  app.get<Token>('/api/streams/:token/camera-history', async request => {
+  app.get<Token>('/api/streams/:token/camera-history', /** 返回指定视频源的端口检测历史。 */ async request => {
     store.require(request.params.token);
     return { items: camera?.history(request.params.token) ?? [] };
   });
@@ -299,8 +304,10 @@ function filterValue(value: unknown, allowed: string[]) {
 }
 
 /** 当上传者断开响应连接时取消仍在进行的校验和转码。 */
-function uploadSignal(request: { raw: { on(event: string, handler: () => void): void } }) {
+function uploadController(reply: FastifyReply) {
   const controller = new AbortController();
-  request.raw.on('aborted', () => controller.abort());
-  return controller.signal;
+  reply.raw.once('close', /** 正文读完后仍需等待校验和转码。 */ () => {
+    if (!reply.raw.writableFinished) controller.abort();
+  });
+  return controller;
 }

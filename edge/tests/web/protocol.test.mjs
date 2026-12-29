@@ -26,6 +26,12 @@ test('MSE 播放失败可回退，浏览器离线或服务端结束播放时保�
   for (const code of [4001, 4003, 1008]) assert.equal(canFallbackToRtc(true, code), false);
 });
 
+test('MSE 已出帧后暂时断流时保留原协议重连', () => {
+  assert.equal(canFallbackToRtc(true, 1011, true), false);
+  assert.equal(canFallbackToRtc(true, undefined, true), false);
+  assert.equal(canFallbackToRtc(true, 1011, false), true);
+});
+
 test('解析 MIME 中的已协商音频与视频编码', () => {
   assert.deepEqual(mediaLabels('video/mp4; codecs="avc1.640029, mp4a.40.2"'), { videoCodec: 'H.264', audioCodec: 'AAC' });
   assert.deepEqual(mediaLabels('video/mp4; codecs="avc1.640029"'), { videoCodec: 'H.264', audioCodec: null });

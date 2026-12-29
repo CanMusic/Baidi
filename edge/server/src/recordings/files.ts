@@ -114,7 +114,7 @@ export class RecordingFiles {
     const readers = this.readers.get(file.id) ?? new Set<AbortController>();
     readers.add(controller);
     this.readers.set(file.id, readers);
-    return { signal: controller.signal, release: () => {
+    return { signal: controller.signal, release: /** 读取结束时移除文件的活动读者。 */ () => {
       readers.delete(controller);
       if (!readers.size) this.readers.delete(file.id);
     } };

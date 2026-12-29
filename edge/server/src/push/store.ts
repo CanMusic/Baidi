@@ -106,7 +106,7 @@ export class PushStore {
   /** 获取指定目标的发布清单及并发更新版本。 */
   exports(targetId = defaultTarget) {
     const grants = this.db.prepare('SELECT * FROM push_target_exports WHERE targetId = ? ORDER BY token')
-      .all(targetId).map(row => ({
+      .all(targetId).map(/** 恢复指定目标的权限和回放版本。 */ row => ({
         token: String(row.token), live: Boolean(row.live), playback: Boolean(row.playback), playbackVersion: String(row.playbackVersion),
       }));
     const tokens = grants.filter(item => item.live).map(item => item.token);

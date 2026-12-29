@@ -13,8 +13,10 @@ export function MediaDetailPage() {
   const [stream, setStream] = useState<Stream>()
   const [session, setSession] = useState<PlaySession>()
   const [error, setError] = useState('')
-  useEffect(() => { let active = true; void api.streams().then(result => { if (active) setStream(result.items.find(item => item.id === id)) }).catch(() => setError('Unable to load Stream')); return () => { active = false } }, [id])
+  useEffect(/** 进入详情页时加载视频源。 */ () => { let active = true; void api.streams().then(/** 只在组件仍挂载时应用匹配结果。 */ result => { if (active) setStream(result.items.find(item => item.id === id)) }).catch(() => setError('Unable to load Stream')); return () => { active = false } }, [id])
+  /** 创建当前视频源的直播会话。 */
   async function start() { setError(''); try { setSession(await api.play(id)) } catch { setError('Unable to start live playback') } }
+  /** 清空播放器会话。 */
   function stop() { setSession(undefined) }
   return <>
     <PageHeader title={stream?.name ?? 'Stream Detail'} back={{ to: '/', label: 'Streams' }} />
