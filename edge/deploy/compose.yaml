@@ -1,6 +1,6 @@
 services:
   app:
-    image: baidi-edge:local
+    image: baidi-edge:1.1.0
     init: true
     logging:
       driver: json-file

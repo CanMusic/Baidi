@@ -4,11 +4,11 @@
 
 需要 Docker Compose 2.24.4 或更新版本、Python 3.10 或更新版本。使用普通 Python 模式。优化模式会关闭脚本中的断言。
 
-先导入 `baidi-edge:local` 和 `baidi-server:local`。也可在 Server 工程目录（`server/`）构建两个镜像。首次使用还要获取 `bluenviron/mediamtx:1.21.3`。两个模拟摄像机直接使用 Edge 镜像中的 FFmpeg。
+先导入 `baidi-edge:1.1.0` 和 `baidi-server:1.1.0`。也可在 Server 工程目录（`server/`）构建两个镜像。首次使用还要获取 `bluenviron/mediamtx:1.21.3`。两个模拟摄像机直接使用 Edge 镜像中的 FFmpeg。
 
 ```sh
-docker build -f ../edge/deploy/Dockerfile -t baidi-edge:local ../edge
-docker build -f deploy/Dockerfile -t baidi-server:local .
+docker build -f ../edge/deploy/Dockerfile -t baidi-edge:1.1.0 ../edge
+docker build -f deploy/Dockerfile -t baidi-server:1.1.0 .
 ```
 
 在 Server 工程目录（`server/`）执行以下命令。也可单独复制 `tests/acceptance/integration/`，排除 `data/` 和 `__pycache__/`，在复制后的目录执行 `python3 lab.py up`。
@@ -40,6 +40,18 @@ python3 tests/acceptance/cloud.py --browser chrome --fault cam001 edge player
 第一条命令分别在桌面 Chrome、Edge 和 Safari 的跨域 iframe 中核对两种分辨率的解码帧数、播放进度和停止后回收。第二条命令将模拟摄像机和 Edge 各停机 600 秒，在原页面检查 60 秒内提示离线、重连后 120 秒内恢复出帧。后端每 30 秒续期。最后中断 Chrome 网络 40 秒，检查从断网起 90 秒内原播放器恢复。短时排查可加 `--outage-seconds 20`。验收时至少保留一次完整的 600 秒断流。
 
 `python3 tests/acceptance/integration/lab.py down` 停止并移除容器，保留数据卷和凭据。改用 `reset` 会同时删除本联调项目的数据卷和凭据。需要并行联调时，在新终端先设置 `export WEBRTSP_LAB_PORT=18131`。后续命令会使用独立数据目录和从该端口起的三个回环端口。
+
+### 升级兼容性测试
+
+在 `server/` 执行。除上述三个镜像外，提前导入[升级脚本](acceptance/integration/upgrade.py)中 `REGISTRY` 指向的 `webrtsp-cloud:1.0.0` 和 `webrtsp-edge:1.0.0`。旧镜像需要 `linux/amd64` 支持。脚本使用回环端口 18901 至 18903、独立卷和临时验证码密钥。
+
+```sh
+pnpm --dir server run build
+node --test tests/server/cloud-migration.test.mjs
+python3 -u tests/acceptance/integration/upgrade.py
+```
+
+脚本在旧版双端创建数据并检查 HLS，停机复制两端数据库卷。随后依次升级 Server 和 Edge，检查原凭据、直播分片和回放权限。重启 Server 后核对迁移次数和新版改动。最后用备份卷恢复旧版双端，验证原账号和直播。退出时清理本次项目。结果见[验收记录](MediaAcceptance.md#110-升级兼容性)。
 
 ### 容量测试
 
@@ -163,7 +175,7 @@ node --test tests/acceptance/media-services.test.mjs
 (
   set -eu
   id=$(docker run --rm -d -e AUTH_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-    -p 127.0.0.1:18881:8080 -p 127.0.0.1:18854:8556 baidi-edge:local)
+    -p 127.0.0.1:18881:8080 -p 127.0.0.1:18854:8556 baidi-edge:1.1.0)
   trap 'docker stop "$id"' EXIT
   curl --retry 20 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:18881/ >/dev/null
   python3 tests/acceptance/media-engine.py --edge http://127.0.0.1:18881 --rtsp 127.0.0.1:18854

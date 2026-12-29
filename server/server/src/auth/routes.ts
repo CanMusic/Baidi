@@ -87,6 +87,10 @@ export function registerAuth(app: FastifyInstance, config: AuthConfig, base: str
     if (auth && ['/_login.css', '/_login.js', '/api/auth/login'].includes(route)) return;
     if (auth && route === '/login') return;
     if (auth && pages.has(route)) {
+      // 浏览器仅在前缀带尾斜杠时发送会话 Cookie。重写后的 URL 已保留查询参数。
+      if (base && route === '/' && request.originalUrl.split('?', 1)[0] === base) {
+        return reply.redirect(base + request.url);
+      }
       if (!auth.session(request.headers.cookie)) return loginPage(reply, base);
       return;
     }

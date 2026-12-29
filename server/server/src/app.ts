@@ -1,6 +1,7 @@
 import { loggerOptions, monitorRequests } from './core/logger.js';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { migrateCloudDatabase } from './core/cloud-migration.js';
 import fastify, { LogController, type FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import { AuditStore } from './auth/store.js';
@@ -13,6 +14,7 @@ import { adminOwner, liveRoutes } from './live.js';
 
 interface Settings {
   databasePath: string;
+  legacyDatabasePath?: string;
   auth: AuthConfig;
   logger?: boolean;
   webDist?: string;
@@ -53,6 +55,9 @@ export async function buildApp(settings: Settings) {
   });
   try {
     await app.register(websocket, { options: { maxPayload: 512 * 1024 } });
+
+    // SQLite 首次打开会创建空库，必须先完成旧库迁移。
+    await migrateCloudDatabase(settings.databasePath, settings.legacyDatabasePath, app.log);
 
     // 每个存储创建后立即登记关闭操作，后续步骤失败时由 app.close 统一回收。
     const auth = new AuditStore(settings.databasePath);

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildApp } from './app.js';
+import { TotpSecretError } from './auth/auth.js';
 
 process.umask(0o077);
 // 开发时两端可以在同一台主机运行，生产容器仍使用统一的内部端口。
@@ -14,14 +15,19 @@ async function start() {
   const mode = process.env.BAIDI_MODE ?? 'server';
   if (mode !== 'server' && mode !== 'local') throw new Error('BAIDI_MODE 无效');
   if (mode === 'local' && (!development || process.argv.includes('--container'))) throw new Error('本地模式仅支持开发启动');
-  const data = process.argv.includes('--container') ? '/data' : 'data/server';
+  const inContainer = process.argv.includes('--container');
+  const data = inContainer ? '/data' : 'data/server';
   await mkdir(data, { recursive:true });
   const webDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
   const app = await buildApp({
-    auth: mode === 'local' ? { mode } : { mode, stateFile: join(data, '.baidi-auth.json') },
+    auth: mode === 'local' ? { mode } : {
+      mode, stateFile: join(data, '.baidi-auth.json'),
+      secretFile: inContainer ? '/home/node/.config/totp/secret' : undefined,
+    },
     databasePath: join(data, 'server.sqlite'),
+    legacyDatabasePath: inContainer ? undefined : 'data/cloud/cloud.sqlite',
     publicUrl:process.env.PUBLIC_URL, basePath:process.env.WEBRTSP_BASE_PATH,
-    webDist: process.argv.includes('--container') || existsSync(webDist) ? webDist : undefined, logger: true,
+    webDist: inContainer || existsSync(webDist) ? webDist : undefined, logger: true,
   });
   /** 释放管理端模块持有的资源。 */
   const close = async () => {
@@ -46,7 +52,10 @@ async function start() {
 }
 
 start().catch(/** 输出脱敏启动失败信息并设置退出码。 */ error => {
+  const message = error instanceof TotpSecretError
+    ? `Server 启动失败，${error.message}`
+    : 'Server 启动失败，请检查运行模式、数据库和端口';
   console.error(JSON.stringify({ time: Date.now(), service, module: 'startup', event: 'startup.failed',
-    level: 'fatal', message: 'Server 启动失败，请检查运行模式、TOTP Secret、数据库和端口', exception: diagnostic(error) }));
+    level: 'fatal', message, exception: diagnostic(error) }));
   process.exitCode=1;
 });

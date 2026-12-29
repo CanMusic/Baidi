@@ -70,7 +70,7 @@ class Lab:
             for i in range(1, self.nodes):
                 env[f"LAB_EDGE_{i}_KEY"] = keys[i]
                 services[f"edge{i}"] = {
-                    "image": "baidi-edge:local", "init": True, "pull_policy": "never",
+                    "image": "baidi-edge:1.1.0", "init": True, "pull_policy": "never",
                     "environment": {"AUTH_ENCRYPTION_KEY": "${LAB_EDGE_%d_KEY}" % i},
                     "ports": [f"127.0.0.1:{self.port+i}:8080"], "volumes": ["/data", "/recordings", "/media"],
                 }

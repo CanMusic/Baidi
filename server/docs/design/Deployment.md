@@ -16,13 +16,13 @@ Server 不连接摄像机，不录像，也不向其他节点推流。每个 Edg
 - Edge 使用 [`edge/deploy/compose.yaml`](../../../edge/deploy/compose.yaml) 与 [`edge/deploy/.env.example`](../../../edge/deploy/.env.example)
 - Server 使用 [`server/deploy/compose.yaml`](../../deploy/compose.yaml) 与 [`server/deploy/.env.example`](../../deploy/.env.example)
 
-开发或本机联调时，分别构建 `baidi-edge:local` 和 `baidi-server:local`，然后在各自部署目录运行 Compose。Edge 默认管理端口为 8080，对外 RTSP 分发为 TCP 8554，WebRTC 媒体为 TCP/UDP 8555，录像与 MP4 文件分别保存在 `data/recordfiles/` 和 `data/media/`。Server 默认管理端口为 8080。生产环境请分别限制管理入口和持久化目录权限。Edge 使用 `AUTH_ENCRYPTION_KEY`。Server 通过 HTTPS 提供管理界面，使用 Changfeng 的 TOTP，Compose 只读挂载宿主用户的 `~/.config/totp/secret`。运行用户 UID 1000 须能读取该文件。缺失、不可读或格式错误时启动失败。
+开发或本机联调时，分别构建 `baidi-edge:1.1.0` 和 `baidi-server:1.1.0`，然后在各自部署目录运行 Compose。Edge 默认管理端口为 8080，对外 RTSP 分发为 TCP 8554，WebRTC 媒体为 TCP/UDP 8555，录像与 MP4 文件分别保存在 `data/recordfiles/` 和 `data/media/`。Server 默认管理端口为 8080。生产环境请分别限制管理入口和持久化目录权限。Edge 使用 `AUTH_ENCRYPTION_KEY`。Server 管理入口由反向代理提供 HTTPS，使用 Changfeng 的 TOTP。Compose 只读挂载宿主用户的 `~/.config/totp/secret`。运行用户 UID 1000 须能读取该文件。缺失、不可读或格式错误时启动失败。
 
 从 Server 工程目录运行以下构建命令。排除开发数据、依赖、密钥和证书。两端默认占用相同的宿主机管理端口。同机联调使用[独立验收配置](../../tests/README.md)。
 
 ```sh
-docker build -f ../edge/deploy/Dockerfile -t baidi-edge:local ../edge
-docker build -f deploy/Dockerfile -t baidi-server:local .
+docker build -f ../edge/deploy/Dockerfile -t baidi-edge:1.1.0 ../edge
+docker build -f deploy/Dockerfile -t baidi-server:1.1.0 .
 ```
 
 在所选的 `edge/deploy/` 或 `server/deploy/` 目录执行以下命令。Edge 首次启动时初始化管理员。Server 输入 Changfeng 验证码。
@@ -32,6 +32,59 @@ docker compose config --quiet
 docker compose up -d --pull never --wait
 docker compose ps
 ```
+
+## 升级到 1.1.0
+
+适用于 `webrtsp-cloud:1.0.0`、`webrtsp-edge:1.0.0` 和已拆分的 Baidi 实例。先准备与目标主机架构匹配的镜像。使用私有仓库时，在 `image` 中填写完整仓库地址并提前拉取。下列命令使用本机已有镜像。
+
+### 备份
+
+1. 记录原镜像标签、Compose 项目名、卷和挂载路径，保存原清单、`.env`、证书和密钥。核对两端数据目录的实际位置。换目录时将相对挂载改为原目录的绝对路径。
+2. 依次在每端升级前停止该端写入。Compose 在原目录用原清单执行 `docker compose stop`。旧 Cloud 服务名为 `cloud`，新版为 `server`。备份完成后用原清单执行 `docker compose down`，保留数据卷。ACK 将旧 Deployment 缩到 0，等旧 Pod 退出，再为 PVC 创建快照。
+3. 备份完整 `data/db/`，包括 SQLite 事务文件。Edge 另备份 `data/recordfiles/` 和已有的 `data/media/`。确认 Server 数据卷可写、支持硬链接，且有足够空间容纳完整数据库副本。
+
+### 先升级 Server
+
+- Compose 沿用原 `./data/db:/data`，参照[新版清单](../../deploy/compose.yaml)和[环境模板](../../deploy/.env.example)配置 `BAIDI_MODE=server`、TOTP 文件、原公网地址和路径前缀。旧版账号密码登录改为 Changfeng 验证码登录。保留原 Cloud 密钥供回滚使用。
+- ACK 使用 `linux/amd64` 的 `baidi-server:1.1.0`。核对 `webrtsp-cloud-data` PVC 和节点上的 TOTP 文件。应用[完整清单](../../deploy/ack/ingress.yaml)，其中包含挂载、`Recreate` 策略、启动探针和回放代理配置。首次启动探针允许约 5 分钟。大库按演练耗时调整。
+
+Compose 在新版部署目录执行以下命令。
+
+```sh
+docker compose config --quiet
+docker compose up -d --pull never --wait --wait-timeout 300
+docker compose logs --since 10m server
+```
+
+ACK 在 `server/` 目录执行以下命令。
+
+```sh
+kubectl apply -f deploy/ack/ingress.yaml
+kubectl -n changfeng rollout status deployment/webrtsp --timeout=6m
+kubectl -n changfeng logs deployment/webrtsp --since=10m
+```
+
+| `/data` 中的文件 | 启动行为 |
+| --- | --- |
+| 只有 `cloud.sqlite` | Server 读取已提交数据，校验副本后创建 `server.sqlite`，保留原库。成功记录 `database.migrated`。 |
+| 已有 `server.sqlite` | 始终使用现有 Server 库。两库同时存在时不合并。若此前误启过空库，先停机备份并核对两库，再将确认无业务数据的空库及配套事务文件一并移出数据目录。 |
+| 两库均不存在 | 正常初始化新实例。升级时若遇到空清单，先检查挂载路径。 |
+| 旧库损坏、结构不符、目标库只剩事务文件或快照写入失败 | 记录 `database.migration.failed` 并停止启动。保留现场文件，修复后重启。 |
+
+核对 `database.ready` 和 `system.ready`，版本应为 `1.1.0`。使用验证码登录，核对原节点和第三方应用。使用原应用凭据重新申请令牌，确认旧 Edge 可通过 v1 播放直播。已有应用默认仅有直播权限。
+
+### 再逐台升级 Edge
+
+1. 沿用原 `AUTH_ENCRYPTION_KEY`、数据库、录像目录、证书和 WebRTC 配置。按[新版清单](../../../edge/deploy/compose.yaml)增加 `./data/media:/media` 和 `8554:8556/tcp`。提前创建媒体目录并允许容器 UID 1000 写入。RTSP 默认允许匿名读取，限定可信网络访问或配置全局凭据。
+2. 在 Edge 部署目录执行 `docker compose config --quiet` 和 `docker compose up -d --pull never --wait`。用 `docker compose logs --since 10m app` 核对版本和控制连接。
+3. 核对原目标、节点 ID、证书设置和直播清单。检查 v2 连接和原直播。需要远程回放时，在 Edge 为目标授权对应视频源，在 Server 为第三方应用启用回放。
+4. 原计划停止，滚动录像默认关闭。按需开启滚动录像。升级前的历史文件由 Edge 本地管理。原录像并发上限继续生效，在设置中将 `Total concurrent recordings` 设为 `0` 可取消上限。
+
+### 回滚
+
+停止写入并另存升级后新增的数据和媒体文件。先恢复已升级的 Edge，再恢复 Cloud。还原对应版本的完整备份、密钥、清单和镜像，核对原账号、清单和直播。`cloud.sqlite` 保留迁移时的数据，后续改动写入 `server.sqlite`。再次升级前，确认挂载的是回滚后实际使用的数据库目录。
+
+本地复验步骤见[升级兼容性测试](../../tests/README.md#升级兼容性测试)。
 
 ## 运行日志
 
@@ -81,6 +134,6 @@ Edge 使用 Server 基础地址、节点 ID 和节点密钥建立出站 WebSocke
 
 ## 运维与回滚
 
-升级前分别备份 Edge 与 Server 的数据库。Edge 还要备份录像目录。保留两端环境变量和原镜像标签。先确认新镜像能独立启动并通过健康检查，再开放流量。回滚时恢复对应服务的旧镜像和数据备份。Edge 和 Server 的数据库不共享，也不复制账号或配置。
+操作顺序见[升级到 1.1.0](#升级到-110)。两端使用独立的数据库和备份。健康检查通过后再开放流量。
 
 Edge 录像盘、摄像机网络和 WebRTC 端口由内网部署负责。Server 需要持久化 SQLite，媒体缓存使用受容量限制的内存。Server 反向代理须关闭上传请求缓冲，并允许 WebSocket 长连接和 HLS GET 请求。回放代理关闭响应缓冲和缓存，允许 Range、HEAD 和最大 1 MiB 的文件块上传。Edge 代理按磁盘容量设置 MP4 上传上限并关闭请求缓冲。部署验收脚本见 `server/tests/acceptance/`。

@@ -42,6 +42,19 @@ test('本地模式直接开放回环管理接口，拒绝外部主机名及跨�
     headers: { origin, 'x-requested-with': 'changfeng' } })).statusCode, 403);
 });
 
+test('刷新不带尾斜杠的管理首页时，先跳转到会话 Cookie 路径并保留查询参数', async t => {
+  const { request, admin } = await fixture(t);
+  for (const query of ['', '?from=a%2Fb&filter=1&filter=2']) {
+    // 浏览器访问 /media 时不会发送 Path=/media/ 的 Cookie。
+    const entry = await request('GET', query);
+    assert.equal(entry.statusCode, 302);
+    assert.equal(entry.headers.location, '/media/' + query);
+    const target = entry.headers.location.slice('/media'.length);
+    assert.match((await request('GET', target)).body, /Verification code/);
+    assert.match((await admin('GET', target)).body, /index\.html/);
+  }
+});
+
 test('Cloud 子路径隔离管理、节点和播放，退出后原会话失效', async t => {
   const {app,request,admin}=await fixture(t);
   assert.equal((await app.inject('/api/health')).statusCode,404);

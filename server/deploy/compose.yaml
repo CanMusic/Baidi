@@ -1,6 +1,6 @@
 services:
   server:
-    image: baidi-server:local
+    image: baidi-server:1.1.0
     init: true
     logging:
       driver: json-file

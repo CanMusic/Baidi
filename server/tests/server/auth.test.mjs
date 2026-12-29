@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 const { generateSync } = createRequire(new URL('../../server/package.json', import.meta.url))('otplib')
 import { createAuth, sessionCookie } from '../../server/dist/auth/auth.js'
+import { diagnostic } from '../../server/dist/core/logger.js'
 import { checkLogin, recordFailure } from '../../server/dist/auth/rate-limit.js'
 
 // RFC test vector, unrelated to the deployed authenticator.
@@ -20,8 +21,38 @@ function setup(t) {
   let timestamp = 1800000010000
   const auth = () => createAuth({ secretFile, stateFile, now: () => timestamp })
   const code = (offset = 0, secret = fixture) => generateSync({ secret, epoch: timestamp / 1000 + offset })
-  return { auth, code, setSecret: (secret) => writeFileSync(secretFile, secret), advance: (ms) => { timestamp += ms } }
+  return { auth, code, secretFile, setSecret: (secret) => writeFileSync(secretFile, secret), advance: (ms) => { timestamp += ms } }
 }
+
+test('启动时区分验证码文件缺失、挂载为目录和格式错误，日志不含密钥', t => {
+  const { auth, setSecret, secretFile } = setup(t)
+  assert.throws(auth, { code: 'ENOENT', message: /TOTP Secret/ })
+  mkdirSync(secretFile)
+  assert.throws(auth, { code: 'EISDIR', message: /TOTP Secret/ })
+  rmSync(secretFile, { recursive: true })
+  for (const value of ['', 'INVALID-BASE32', 'TOOSHORT', fixture + '=', fixture.slice(0, 25) + 'B']) {
+    setSecret(value)
+    assert.throws(auth, error => {
+      const details = diagnostic(error)
+      assert.equal(details.code, 'TOTP_SECRET_INVALID')
+      assert.doesNotMatch(JSON.stringify(details), /GEZDGNBV|INVALID-BASE32|changfeng-auth-/)
+      return true
+    })
+  }
+})
+
+test('运行中密钥失效时拒绝访问，恢复原密钥后旧会话仍失效', t => {
+  const { auth, code, setSecret } = setup(t)
+  setSecret(fixture)
+  const gate = auth()
+  const cookie = sessionCookie(gate.login(code()))
+  assert.ok(gate.session(cookie))
+  setSecret('')
+  assert.equal(gate.session(cookie), null)
+  assert.equal(gate.login(code()), null)
+  setSecret(fixture)
+  assert.equal(gate.session(cookie), null)
+})
 
 test('validates ±1 step, rejects replay across restart and isolates the session cookie', (t) => {
   const { auth, code, setSecret } = setup(t)

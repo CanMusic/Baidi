@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 
 export const service = 'cloud';
 const safeCodes = new Set([...Array.from(getSystemErrorMap().values(), pair => pair[0]),
-  'ERR_LOG_LEVEL', 'ERR_SQLITE_ERROR', 'ERR_INVALID_URL', 'FST_ERR_DUPLICATED_ROUTE', 'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_LOG_LEVEL', 'ERR_SQLITE_ERROR', 'ERR_INVALID_URL', 'TOTP_SECRET_INVALID', 'FST_ERR_DUPLICATED_ROUTE', 'UND_ERR_CONNECT_TIMEOUT',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
 const levels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
 

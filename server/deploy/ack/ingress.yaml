@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: shgbit-rd-registry-ee-r1n2xs-registry.cn-shanghai.cr.aliyuncs.com/space365/baidi-server:0.5.0
+          image: shgbit-rd-registry-ee-r1n2xs-registry.cn-shanghai.cr.aliyuncs.com/space365/baidi-server:1.1.0
           env:
             - name: BAIDI_MODE
               value: server
@@ -55,6 +55,13 @@ spec:
               drop: ["ALL"]
           ports:
             - {name: http, containerPort: 8080, protocol: TCP}
+          # 首次升级需在监听端口前完成 SQLite 快照和完整性检查。
+          startupProbe:
+            httpGet:
+              path: /webrtsp/api/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
           readinessProbe:
             httpGet:
               path: /webrtsp/api/health
